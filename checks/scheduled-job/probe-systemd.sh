@@ -17,20 +17,25 @@ show() { systemctl show "$1" -p "$2" --value 2>/dev/null; }
 
 [ "$(show "$svc" LoadState)" = loaded ] && echo "loaded=true" || echo "loaded=false"
 echo "timer_active=$(show "$timer" ActiveState)"
+echo "timer_load=$(show "$timer" LoadState)"
 case $(show "$svc" ActiveState) in activating|active|reloading) echo "running=true" ;; esac
 
 # The last run: the service's InvocationID while systemd remembers it (until a
-# reboot), else the newest one the journal has for the unit.
+# reboot), else the newest one in systemd's own messages about the unit (read
+# newest first and stopped at the first match, so a long history costs nothing).
 id=$(show "$svc" InvocationID)
 if [ -z "$id" ]; then
-  id=$(journalctl -q -u "$svc" -o export --no-pager 2>/dev/null \
-         | grep -a -E '^(_SYSTEMD_)?INVOCATION_ID=' | tail -1 | cut -d= -f2)
+  id=$(journalctl -q -r _PID=1 UNIT="$svc" -o export --output-fields=INVOCATION_ID --no-pager 2>/dev/null \
+         | grep -a -m1 '^INVOCATION_ID=' | cut -d= -f2)
 fi
 if [ -n "$id" ]; then
   # systemd's own messages about the run carry INVOCATION_ID; the program's
   # output carries _SYSTEMD_INVOCATION_ID. A failure adds EXIT_CODE and
   # EXIT_STATUS ("Main process exited") and UNIT_RESULT ("Failed with result").
-  fields=$(journalctl -q INVOCATION_ID="$id" + _SYSTEMD_INVOCATION_ID="$id" -o export --no-pager 2>/dev/null \
+  # Only these fields are exported (__REALTIME_TIMESTAMP always is), so a big
+  # run's output isn't copied, and no MESSAGE line can pose as one of them.
+  fields=$(journalctl -q INVOCATION_ID="$id" + _SYSTEMD_INVOCATION_ID="$id" -o export \
+             --output-fields=EXIT_CODE,EXIT_STATUS,UNIT_RESULT --no-pager 2>/dev/null \
              | grep -a -E '^(__REALTIME_TIMESTAMP|EXIT_CODE|EXIT_STATUS|UNIT_RESULT)=')
   end=$(printf '%s\n' "$fields" | grep '^__REALTIME_TIMESTAMP=' | tail -1 | cut -d= -f2)
   if [ -n "$end" ]; then
@@ -43,6 +48,20 @@ if [ -n "$id" ]; then
       killed|dumped) echo "exit_signal=$status" ;;
     esac
     echo "result=$(printf '%s\n' "$fields" | grep '^UNIT_RESULT=' | tail -1 | cut -d= -f2)"
+  elif [ -n "$(show "$svc" ExecMainStartTimestampMonotonic | grep -v '^0$')" ]; then
+    # The journal had nothing (not readable?), but systemd remembers this boot's
+    # last run: its end, result and exit (ExecMainCode 1 exited, 2 killed, 3 dumped).
+    echo "journal_unreadable=true"
+    end=$(systemctl show "$svc" -p ExecMainExitTimestamp --value --timestamp=unix 2>/dev/null | tr -d '@')
+    [ -n "$end" ] || end=$(systemctl show "$svc" -p ExecMainStartTimestamp --value --timestamp=unix 2>/dev/null | tr -d '@')
+    echo "log_file=systemd"
+    echo "log_mtime=$end"
+    status=$(show "$svc" ExecMainStatus)
+    case $(show "$svc" ExecMainCode) in
+      1) [ "$status" != 0 ] && echo "exit_code=$status" ;;
+      2|3) echo "exit_signal=$status" ;;
+    esac
+    echo "result=$(show "$svc" Result)"
   fi
 fi
 
@@ -74,7 +93,10 @@ fi
 
 # The most recent time the job was due, in JOB_TZ (GNU date). "today HH:MM" in
 # that zone holds across a daylight-saving change.
-if [ -n "${JOB_AT:-}" ]; then
+if [ -n "${JOB_TZ:-}" ] && [ ! -f "/usr/share/zoneinfo/$JOB_TZ" ]; then
+  # date would quietly use UTC for a zone it doesn't know.
+  echo "bad_tz=$JOB_TZ"
+elif [ -n "${JOB_AT:-}" ]; then
   [ -n "${JOB_TZ:-}" ] && export TZ="$JOB_TZ"
   due=$(date -d "today $JOB_AT" +%s 2>/dev/null)
   if [ -n "$due" ] && [ "$due" -gt "$now" ]; then due=$(date -d "yesterday $JOB_AT" +%s 2>/dev/null); fi

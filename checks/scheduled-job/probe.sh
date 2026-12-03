@@ -35,7 +35,10 @@ fi
 # The most recent time the job was due, by the host's own clock and zone.
 # Yesterday's is found with -v-1d, not by subtracting 86400 s, so the
 # wall-clock time holds across a daylight-saving change.
-if [ -n "${JOB_AT:-}" ]; then
+if [ -n "${JOB_TZ:-}" ] && [ ! -f "/usr/share/zoneinfo/$JOB_TZ" ]; then
+  # date would quietly use UTC for a zone it doesn't know.
+  echo "bad_tz=$JOB_TZ"
+elif [ -n "${JOB_AT:-}" ]; then
   [ -n "${JOB_TZ:-}" ] && export TZ="$JOB_TZ"
   today=$(date +%Y-%m-%d)
   due=$(date -j -f '%Y-%m-%d %H:%M:%S' "$today $JOB_AT:00" +%s 2>/dev/null)
