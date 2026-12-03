@@ -62,7 +62,7 @@ jq -r --arg bin "$BIN" '
     "Watch in Terminal | bash=\($bin | clean) param1=-w terminal=true",
     (if $studio.ssh then
        "ssh \($studio.ssh | clean) in Terminal | bash=/usr/bin/ssh param1=\($studio.ssh | clean) terminal=true",
-       "Run rc-doctor in Terminal | bash=/usr/bin/ssh param1=-t param2=\($studio.ssh | clean) param3=\($studio.rc_doctor | clean) terminal=true"
+       "Run rc-doctor in Terminal | bash=/usr/bin/ssh param1=-t param2=\($studio.ssh | clean) param3=\($studio.rc_doctor | clean | sub("^~"; "\\~")) terminal=true"
      else empty end),
     "Refresh now | bash=\($bin | clean) param1=--clear-cache terminal=false refresh=true"
 ' <<< "$model"
