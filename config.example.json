@@ -6,5 +6,17 @@
       { "name": "runner-2", "ssh": "windows-box", "wsl": "Ubuntu-24.04" },
       { "name": "runner-3", "ssh": "runner-3", "dir": "/opt/actions-runner" }
     ]
+  },
+  "studio": {
+    "ssh": "my-mac",
+    "unlock_ssh": "my-mac-unlock",
+    "ollama_url": "http://my-mac:11434",
+    "tm_destination_id": "00000000-0000-0000-0000-000000000000",
+    "tm_volume": "MyBackups",
+    "jobs": [
+      { "name": "nightly smoke", "label": "com.example.nightly-smoke", "at": "03:15", "log": "~/.nightly-smoke/logs/*.log" },
+      { "name": "morning report", "label": "com.example.morning-report", "at": "06:45", "log": "~/.morning-report/launchd.log",
+        "run_marker": "^== [0-9]{4}-[0-9]{2}-[0-9]{2} " }
+    ]
   }
 }

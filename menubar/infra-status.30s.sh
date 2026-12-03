@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <xbar.title>infra-status</xbar.title>
-# <xbar.desc>Self-hosted GitHub Actions runners (and more to come), in one icon.</xbar.desc>
+# <xbar.desc>Self-hosted GitHub Actions runners and a Mac server, in one icon.</xbar.desc>
 # <xbar.dependencies>gh,jq,ssh</xbar.dependencies>
 # <xbar.abouturl>https://github.com/alphonso77/infra-status</xbar.abouturl>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
@@ -20,7 +20,9 @@ while [ -L "$self" ]; do
 done
 BIN=${INFRA_STATUS_BIN:-$(cd "$(dirname "$self")/.." && pwd -P)/infra-status}
 
-model=$("$BIN" --json 2>&1)
+# --cached: reuse the Studio check between refreshes (the "Refresh now" item
+# below clears that cache first).
+model=$("$BIN" --json --cached 2>&1)
 if ! jq -e .state >/dev/null 2>&1 <<< "$model"; then
   echo "| sfimage=exclamationmark.triangle"
   echo "---"
@@ -57,5 +59,5 @@ jq -r --arg bin "$BIN" '
     "---",
     (if $runners.repo then "Open GitHub Actions | href=https://github.com/\($runners.repo)/actions" else empty end),
     "Watch in Terminal | bash=\($bin | clean) param1=-w terminal=true",
-    "Refresh now | refresh=true"
+    "Refresh now | bash=\($bin | clean) param1=--clear-cache terminal=false refresh=true"
 ' <<< "$model"
