@@ -48,7 +48,7 @@ def runners_body:
 # Any other section: one line per row.
 def rows_body:
   (.rows | map(.name | length) | max // 4) as $w
-  | .rows[] | bold(.name | pad($w)) + "  " + tone(.state; .state) + "  " + .text;
+  | .rows[] | bold(.name | pad($w)) + "  " + tone(.state; .state | pad(4)) + "  " + .text;
 
 [
   bold("infra-status") + "  " + dim(.checked_at | hhmm) + "   " + tone(.state; .state | ascii_upcase),
