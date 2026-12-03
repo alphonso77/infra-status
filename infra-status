@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# infra-status: one status view for the machines you look after: self-hosted
+# GitHub Actions runners (GitHub's view next to each runner's own logs) and,
+# coming next, a Mac Studio server. Read-only everywhere. Needs jq and ssh,
+# plus gh (logged in) for the runners section.
+set -uo pipefail
+
+# Follow symlinks (e.g. ~/.local/bin/infra-status) back to the checkout.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+ROOT=$(cd "$(dirname "$self")" && pwd -P)
+CONFIG=${INFRA_STATUS_CONFIG:-$HOME/.config/infra-status/config.json}
+SECTIONS=(runners)
+
+usage() {
+  cat <<USAGE
+usage: infra-status [-w [seconds]] [--json | --oneline] [--no-color] [--only <section>]
+
+  (no options)     print the status screen once
+  -w [seconds]     keep refreshing (default every 10 seconds); Ctrl-C to stop
+  --json           print the status model as JSON, for scripts and menu bars
+  --oneline        print one summary line, e.g. "OK 2/2 online, 1 busy"
+  --no-color       no ANSI colors
+  --only <section> check one section only: ${SECTIONS[*]}
+
+Exit status: 0 ok, 1 warn, 2 down, 64 usage or setup error.
+Config: \$INFRA_STATUS_CONFIG, else ~/.config/infra-status/config.json
+USAGE
+}
+
+die() { echo "infra-status: $*" >&2; exit 64; }
+
+mode=text watch=0 interval=10 color=auto only=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -w|--watch)
+      watch=1
+      case ${2:-} in ''|-*) ;; *) interval=$2; shift ;; esac ;;
+    --json) mode=json ;;
+    --oneline) mode=oneline ;;
+    --no-color) color=never ;;
+    --only)
+      case " ${SECTIONS[*]} " in *" ${2:-} "*) only=$2; shift ;; *) usage >&2; exit 64 ;; esac ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 64 ;;
+  esac
+  shift
+done
+
+command -v jq >/dev/null || die "jq is required"
+[ -f "$CONFIG" ] || die "no config at $CONFIG (start from config.example.json)"
+jq -e 'type == "object"' "$CONFIG" >/dev/null 2>&1 || die "$CONFIG is not a JSON object"
+
+# The sections to check: those in the config, narrowed by --only.
+enabled=()
+for s in "${SECTIONS[@]}"; do
+  [ -n "$only" ] && [ "$s" != "$only" ] && continue
+  jq -e --arg s "$s" 'has($s)' "$CONFIG" >/dev/null && enabled+=("$s")
+done
+[ ${#enabled[@]} -gt 0 ] || die "nothing to check: $CONFIG has no ${only:-runners} section"
+
+for s in "${enabled[@]}"; do
+  case $s in
+    runners)
+      for tool in gh ssh; do command -v $tool >/dev/null || die "$tool is required for the runners section"; done
+      repo=$(jq -re '.runners.repo' "$CONFIG") || die "config needs runners.repo: \"owner/name\""
+      jq -e '.runners.hosts | type == "array" and length > 0' "$CONFIG" >/dev/null || die "config needs runners.hosts: [{name, ssh}, ...]"
+      ;;
+  esac
+done
+if [ "$color" = auto ]; then [ -t 1 ] && color=1 || color=0; else color=0; fi
+
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5)
+
+# runner_probe <index> <outfile>: run lib/runner-probe.sh on runner host <index>, save key=value lines.
+runner_probe() {
+  local i=$1 out=$2 host wsl dir b64 before rc
+  host=$(jq -r ".runners.hosts[$i].ssh" "$CONFIG")
+  wsl=$(jq -r ".runners.hosts[$i].wsl // empty" "$CONFIG")
+  dir=$(jq -r ".runners.hosts[$i].dir // empty" "$CONFIG")
+  b64=$({ printf 'RUNNER_DIR=%q\n' "$dir"; cat "$ROOT/lib/runner-probe.sh"; } | base64 | tr -d '\n')
+  before=$(date +%s)
+  if [ -n "$wsl" ]; then
+    # Windows host: the SSH shell is cmd.exe, so the script travels as base64
+    # and wsl.exe output is UTF-16-ish; strip NULs and CRs.
+    ssh "${SSH_OPTS[@]}" "$host" "wsl -d $wsl -- bash -c \"echo $b64 | base64 -d | bash\"" 2>/dev/null \
+      | tr -d '\000\r' > "$out.tmp"
+    rc=${PIPESTATUS[0]}
+  else
+    ssh "${SSH_OPTS[@]}" "$host" "echo $b64 | base64 -d | bash" > "$out.tmp" 2>/dev/null
+    rc=$?
+  fi
+  { cat "$out.tmp"; echo "ssh_rc=$rc"; echo "local_before=$before"; echo "local_after=$(date +%s)"; } > "$out"
+  rm -f "$out.tmp"
+}
+
+# collect_runners: print the Runners section as JSON.
+collect_runners() {
+  local tmp n i id gherr=""
+  tmp=$(mktemp -d)
+  n=$(jq '.runners.hosts | length' "$CONFIG")
+  for ((i = 0; i < n; i++)); do runner_probe $i "$tmp/probe.$i" & done
+
+  gh api "repos/$repo/actions/runners" > "$tmp/runners.json" 2> "$tmp/gh.err" \
+    || { gherr=$(head -1 "$tmp/gh.err"); echo '{}' > "$tmp/runners.json"; }
+  for s in queued in_progress; do
+    gh api "repos/$repo/actions/runs?status=$s&per_page=20" --jq '.workflow_runs[].id' 2>/dev/null
+  done | sort -u > "$tmp/run_ids"
+  while read -r id; do
+    gh api "repos/$repo/actions/runs/$id/jobs" \
+      --jq '[.jobs[] | select(.status != "completed") | {run_id, name, status, created_at, runner_name}]' 2>/dev/null
+  done < "$tmp/run_ids" | jq -s 'add // []' > "$tmp/jobs.json"
+  wait
+
+  for ((i = 0; i < n; i++)); do
+    jq -Rs --arg name "$(jq -r ".runners.hosts[$i].name" "$CONFIG")" \
+      '{name: $name, probe: (split("\n") | map(capture("^(?<key>[a-z_0-9]+)=(?<value>.*)$")) | from_entries)}' \
+      "$tmp/probe.$i"
+  done | jq -s . > "$tmp/hosts.json"
+
+  jq -n --arg repo "$repo" --argjson now "$(date +%s)" --arg gherr "$gherr" \
+    --slurpfile gh "$tmp/runners.json" --slurpfile jobs "$tmp/jobs.json" --slurpfile hosts "$tmp/hosts.json" \
+    '$gh[0] as $gh | $jobs[0] as $jobs | $hosts[0] as $hosts | '"$(cat "$ROOT/lib/runners.jq")"
+  rm -rf "$tmp"
+}
+
+# section <id>: print one section as JSON. A section whose check fails (no
+# output, or not a section) becomes a down section naming the error, never a
+# silent ok.
+section() {
+  local out err
+  err=$(mktemp)
+  out=$("collect_$1" 2> "$err")
+  if jq -e 'type == "object" and (.state | type) == "string"' >/dev/null 2>&1 <<< "$out"; then
+    printf '%s\n' "$out"
+  else
+    jq -n --arg id "$1" --arg out "$out" --arg err "$(grep -v '^$' "$err" | head -1)" \
+      '{id: $id, title: (($id[:1] | ascii_upcase) + $id[1:]), state: "down", summary: "check failed",
+        rows: [], issues: [{level: "down", text: "\($id) check failed: \(if $err != "" then $err elif $out == "" then "no output" else "invalid output" end)"}]}'
+  fi
+  rm -f "$err"
+}
+
+# collect: print the status model (every enabled section, combined) as JSON.
+collect() {
+  local s
+  for s in "${enabled[@]}"; do section "$s"; done \
+    | jq -s --argjson now "$(date +%s)" -f "$ROOT/lib/combine.jq"
+}
+
+show() {  # show <model json>: print in the chosen mode, return the state's exit code
+  case $mode in
+    json) printf '%s\n' "$1" ;;
+    oneline) jq -r '"\(.state | ascii_upcase) \(.summary)"' <<< "$1" ;;
+    text) jq -r --arg color "$color" -f "$ROOT/lib/render.jq" <<< "$1" ;;
+  esac
+  case $(jq -r .state <<< "$1") in ok) return 0 ;; warn) return 1 ;; *) return 2 ;; esac
+}
+
+if [ $watch = 1 ]; then
+  while :; do
+    model=$(collect)
+    screen=$(show "$model")
+    printf '\033[H\033[2J%s\n' "$screen"
+    [ "$mode" = text ] && printf '\n\033[2mrefreshing every %ss · Ctrl-C to stop\033[0m\n' "$interval"
+    sleep "$interval"
+  done
+fi
+
+show "$(collect)"
