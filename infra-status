@@ -29,6 +29,9 @@ usage: infra-status [-w [seconds]] [--json | --oneline] [--no-color] [--only <se
   --cached         reuse the Studio's last check while it's fresh (studio.cache_ttl,
                    default 300 seconds); -w implies it. Without it, check now.
   --clear-cache    forget the Studio's last check, so the next --cached run checks
+  --ack <label>    acknowledge a Studio job's warning until the job runs again
+                   (or misses its next run); it then shows as "ack", not warn
+  --unack <label>  show that job's warning again
 
 Exit status: 0 ok, 1 warn, 2 down, 64 usage or setup error.
 Config: \$INFRA_STATUS_CONFIG, else ~/.config/infra-status/config.json
@@ -37,7 +40,7 @@ USAGE
 
 die() { echo "infra-status: $*" >&2; exit 64; }
 
-mode=text watch=0 interval=10 color=auto only="" cached=0
+mode=text watch=0 interval=10 color=auto only="" cached=0 ack="" unack=""
 while [ $# -gt 0 ]; do
   case $1 in
     -w|--watch)
@@ -48,6 +51,9 @@ while [ $# -gt 0 ]; do
     --no-color) color=never ;;
     --cached) cached=1 ;;
     --clear-cache) rm -f "$CACHE_DIR"/studio-*.json; exit 0 ;;
+    --ack|--unack)
+      [ -n "${2:-}" ] || { usage >&2; exit 64; }
+      if [ "$1" = --ack ]; then ack=$2; else unack=$2; fi; shift ;;
     --only)
       case " ${SECTIONS[*]} " in *" ${2:-} "*) only=$2; shift ;; *) usage >&2; exit 64 ;; esac ;;
     -h|--help) usage; exit 0 ;;
@@ -82,6 +88,10 @@ for s in "${enabled[@]}"; do
       ;;
   esac
 done
+ACKS="$CACHE_DIR/acks.json"  # {job label: run key}; --clear-cache leaves it alone
+if [ -n "$ack$unack" ]; then
+  case " ${enabled[*]} " in *" studio "*) ;; *) die "--ack and --unack need a studio section" ;; esac
+fi
 if [ "$color" = auto ]; then [ -t 1 ] && color=1 || color=0; else color=0; fi
 
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5)
@@ -225,7 +235,7 @@ tm_local() {
 # collect_studio: print the Studio section as JSON. The network part is cached
 # (per config) and reused under --cached while younger than studio.cache_ttl.
 collect_studio() {
-  local cfg key cache remote="" ttl dest tm=null
+  local cfg key cache remote="" ttl dest tm=null acks
   cfg=$(studio_cfg)
   key=$(printf '%s' "$cfg" | cksum | cut -d' ' -f1)
   cache="$CACHE_DIR/studio-$key.json"
@@ -239,7 +249,8 @@ collect_studio() {
   fi
   dest=$(jq -r '.tm_destination_id // empty' <<< "$cfg")
   [ -n "$dest" ] && tm=$(tm_local "$dest")
-  jq -n --argjson now "$(date +%s)" --argjson cfg "$cfg" --argjson remote "$remote" --argjson tm "$tm" \
+  acks=$(cat "$ACKS" 2>/dev/null); jq -e 'type == "object"' >/dev/null 2>&1 <<< "$acks" || acks='{}'
+  jq -n --argjson now "$(date +%s)" --argjson cfg "$cfg" --argjson remote "$remote" --argjson tm "$tm" --argjson acks "$acks" \
     -f "$ROOT/lib/studio.jq"
 }
 
@@ -278,6 +289,22 @@ show() {  # show <model json>: print in the chosen mode, return the state's exit
   esac
   case $(jq -r .state <<< "$1") in ok) return 0 ;; warn) return 1 ;; *) return 2 ;; esac
 }
+
+# --ack / --unack: record (or drop) the current run key of a job's warning.
+if [ -n "$ack$unack" ]; then
+  mkdir -p "$CACHE_DIR"
+  current=$(cat "$ACKS" 2>/dev/null); jq -e 'type == "object"' >/dev/null 2>&1 <<< "$current" || current='{}'
+  if [ -n "$unack" ]; then
+    jq --arg l "$unack" 'del(.[$l])' <<< "$current" > "$ACKS.$$" && mv "$ACKS.$$" "$ACKS"
+    exit 0
+  fi
+  cached=1
+  run=$(collect_studio | jq -r --arg l "$ack" '.rows[] | select(.label == $l and .state == "warn") | .run')
+  [ -n "$run" ] || die "no warning to acknowledge for job $ack"
+  # Other jobs' acknowledgments stay as they are.
+  jq --arg l "$ack" --arg r "$run" '.[$l] = $r' <<< "$current" > "$ACKS.$$" && mv "$ACKS.$$" "$ACKS"
+  exit 0
+fi
 
 if [ $watch = 1 ]; then
   while :; do
