@@ -47,13 +47,14 @@ jq -r --arg bin "$BIN" '
         + " | color=\(.state | color)",
       (.rows[] |
         if .acknowledged then
-          ("\(.name): \(.text) (acknowledged)" | clean) + " | sfimage=checkmark.circle color=#8E8E93",
+          ("\(.name): \(.text) (acknowledged\(if .ack_until then " until \(.ack_until | strflocaltime("%a %H:%M"))" else "" end))" | clean)
+            + " | sfimage=checkmark.circle color=#8E8E93",
           "--Show the warning again | bash=\($bin | clean) param1=--unack param2=\(.ack_id | clean) terminal=false refresh=true"
         else
           ("\(.name): \(.text)" | clean)
             + " | sfimage=\(if .text | test("offline|not in GitHub|unreachable") then "circle.slash" else "server.rack" end)",
           (if .ack_id and .state == "warn" then
-             "--Acknowledge until its next run | bash=\($bin | clean) param1=--ack param2=\(.ack_id | clean) terminal=false refresh=true"
+             "--Acknowledge \(if (.ack_ttl // 0) > 0 then "for " + (.ack_ttl as $t | if $t >= 3600 then ($t / 3600 | floor) as $h | "\($h) hour\(if $h == 1 then "" else "s" end)" else "\($t / 60 | floor) minutes" end) else "until its next run" end) | bash=\($bin | clean) param1=--ack param2=\(.ack_id | clean) terminal=false refresh=true"
            else empty end)
         end),
       (if .repo and ((.jobs // []) | length) > 0 then

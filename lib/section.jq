@@ -4,7 +4,7 @@
 # Input:  {id, title, fetched_at (epoch), host (host state or null),
 #          other_hosts [host states of checks that override the host],
 #          checks [{type, name, rows[], issues[]?, summary?, extra{}?}]}
-# Args:   $now (epoch), $acks ({"<section id>/<row name, spaces as ->": ack_key})
+# Args:   $now (epoch), $acks ({"<section id>/<row name, spaces as ->": ack_key or {key, until}})
 # Output: {id, title, state, summary, rows[], issues[], fetched_at, ssh} plus
 #         each check's extra fields (e.g. the runners' repo, runners and jobs).
 include "common";
@@ -30,7 +30,13 @@ def host_row($label):
       # Spaces and the like become "-", so the id passes through a menu bar's parameters whole.
       "\($sid)/\(.name | gsub("[^A-Za-z0-9._:-]+"; "-"))" as $aid
       | .ack_id = $aid
-      | if .state == "warn" and ($acks[$aid] // null) == .ack_key then .state = "ok" | .acknowledged = true else . end
+      # An acknowledgment is the ack_key it was given for, or {key, until} for a
+      # row with an ack_ttl: it then lapses at that time.
+      | ($acks[$aid] // null) as $a
+      | if .state == "warn" and (($a | type) == "string" and $a == .ack_key
+                                 or ($a | type) == "object" and $a.key == .ack_key and $now < ($a.until // infinite))
+        then .state = "ok" | .acknowledged = true | (if ($a | type) == "object" and $a.until then .ack_until = $a.until else . end)
+        else . end
     else . end ] ] as $checks
 | ([$host_row | select(. != null)] + $other_rows + [$checks[].rows[]]) as $rows
 | [ ([$host_row | select(. != null)] + $other_rows)[] | select(.state != "ok") | {level: .state, text: "\(.name): \(.text)"} ] as $host_issues

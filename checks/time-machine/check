@@ -7,6 +7,8 @@
 #   volume          optional: the volume's name on the host, checked under /Volumes
 #   warn_hours      warn when the last backup is older (default 24)
 #   down_hours      down when it's older still (default 72)
+#   ack_hours       how long acknowledging its warning lasts (default 24); a new
+#                   backup ends it sooner
 #   name            optional row name (default "Time Machine")
 # Runs even while the host is down: the backups' age is this Mac's to report.
 set -uo pipefail

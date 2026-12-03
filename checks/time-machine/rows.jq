@@ -11,8 +11,16 @@ $in.config as $c
    elif $age > $warn_h * 3600 then ["warn", "last backup \($age | dur) ago (\($tm.latest | fromdateiso8601 | when($now)))"]
    else ["ok", "last backup \($age | dur) ago"] end) as [$level, $text]
 | ($tm.mounted == false) as $unmounted
+# A warning can be acknowledged for ack_hours (24), e.g. while away from the
+# network the destination is on; a new backup ends it.
 | {
     rows: [row($name; worst([$level, (if $unmounted then "warn" else empty end)]);
-               $text + (if $unmounted then "; \($c.volume) isn't mounted on \($in.host.name)" else "" end))],
+               $text + (if $unmounted then "; \($c.volume) isn't mounted on \($in.host.name)" else "" end))
+           # The key names what warns: the backup's age level and an unmounted volume.
+           # An unknown mount (the host unreachable) counts as mounted, so an
+           # SSH hiccup doesn't end the acknowledgment, and a staleness warning
+           # that starts later isn't hidden by one for the volume.
+           + {ack_key: "\($tm.latest // "none")/\($tm.found)/\($level)/\(if $unmounted then "unmounted" else "mounted" end)",
+              ack_ttl: ((($c.ack_hours // 24) | tonumber? // 24) * 3600 | floor)}],
     summary: ($text | sub(";.*"; ""))
   }

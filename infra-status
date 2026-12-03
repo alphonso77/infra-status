@@ -31,7 +31,8 @@ usage: infra-status [-w [seconds]] [--json | --oneline] [--no-color] [--only <se
   --cached          reuse a section's last check while it's fresh (its cache_ttl);
                     -w implies it. Without it, check now.
   --clear-cache     forget the last checks, so the next --cached run checks
-  --ack <row>       acknowledge a warning until its next run (or missed run); it then
+  --ack <row>       acknowledge a warning until what it describes changes (a job's next
+                    run, a new backup) or, for Time Machine, its ack_hours (24) pass; it then
                     shows as "ack", not warn. <row> is the row name, or
                     "<section>/<row-name>" (spaces as -) when two warnings share it
   --unack <row>     show that warning again
@@ -278,14 +279,17 @@ if [ -n "$ack$unack" ]; then
   esac
   cached=1
   found=$(ACKS_OVERRIDE='{}' collect | jq -c --arg r "$ack" \
-    '[.sections[].rows[] | select(.ack_key and .state == "warn" and (.ack_id == $r or .name == $r)) | {ack_id, ack_key}]')
+    '[.sections[].rows[] | select(.ack_key and .state == "warn" and (.ack_id == $r or .name == $r)) | {ack_id, ack_key, ack_ttl}]')
   case $(jq length <<< "$found") in
     0) die "no warning to acknowledge for $ack" ;;
     1) ;;
     *) die "more than one warning is called $ack; give it as <section>/<row>: $(jq -r 'map(.ack_id) | join(", ")' <<< "$found")" ;;
   esac
   # Other acknowledgments stay as they are.
-  jq --argjson f "$(jq -c '.[0]' <<< "$found")" '.[$f.ack_id] = $f.ack_key' <<< "$current" > "$ACKS.$$" && mv "$ACKS.$$" "$ACKS"
+  # A row with an ack_ttl (seconds) is acknowledged for that long at most.
+  jq --argjson f "$(jq -c '.[0]' <<< "$found")" --argjson now "$(date +%s)" \
+    '.[$f.ack_id] = (if ($f.ack_ttl // 0) > 0 then {key: $f.ack_key, until: ($now + $f.ack_ttl)} else $f.ack_key end)' \
+    <<< "$current" > "$ACKS.$$" && mv "$ACKS.$$" "$ACKS"
   exit 0
 fi
 

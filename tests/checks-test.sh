@@ -120,6 +120,16 @@ tm "backing up now, never stale" ok "backing up now" ".latest = \"$(iso $((96 * 
 tm "destination not in settings" warn "isn't in this Mac's Time Machine settings" '.found = false | .latest = null'
 tm "volume not mounted on the host" warn "TM isn't mounted on mac" '.mounted = false'
 tm "thresholds from settings" ok "last backup 30h" ".latest = \"$(iso $((30 * 3600)))\"" '.config.warn_hours = 48'
+got=$(jq -n -L "$L" --argjson in "$(jq -nc --argjson h "$HOST" '{config: {destination_id: "D", ack_hours: 12}, host: $h}')" \
+        --argjson tm "$TM" --argjson now $NOW -f "$ROOT/checks/time-machine/rows.jq" | jq -r '.rows[0] | "\(.ack_key) \(.ack_ttl)"')
+[ "$got" = "$(iso 3600)/true/ok/mounted 43200" ] && echo "ok   tm: ack_key names the last backup; ack_hours sets the ttl" \
+  || { echo "FAIL tm ack: $got"; fails=$((fails + 1)); }
+# tmkey <jq edit to $tm>: the ack_key for that state
+tmkey() { jq -n -L "$L" --argjson in "$(jq -nc --argjson h "$HOST" '{config: {destination_id: "D", volume: "V"}, host: $h}')" \
+            --argjson tm "$(jq -c "$1" <<< "$TM")" --argjson now $NOW -f "$ROOT/checks/time-machine/rows.jq" | jq -r '.rows[0].ack_key'; }
+[ "$(tmkey '.mounted = null')" = "$(tmkey .)" ] && echo "ok   tm: an unknown mount keeps the acknowledgment" || { echo "FAIL tm: unknown mount changes the key"; fails=$((fails + 1)); }
+[ "$(tmkey ".mounted = false | .latest = \"$(iso $((30 * 3600)))\"")" != "$(tmkey '.mounted = false')" ] \
+  && echo "ok   tm: a staleness warning after an unmounted one is new" || { echo "FAIL tm: staleness hidden by unmount ack"; fails=$((fails + 1)); }
 
 # --- ollama ----------------------------------------------------------------
 O='{"ok": true, "models": ["a:latest", "b:7b"], "loaded": ["a:latest"]}'
@@ -195,6 +205,9 @@ sec "another host a check uses is down" "Reachable (gar2)" down "unreachable: ga
 sec "a warning with an ack_key" "nightly job" warn "exited 1"
 sec "acknowledged" "nightly job" ok "exited 1 (ack)" . '{"mac/nightly-job": "k1"}'
 sec "an acknowledgment of an older run doesn't apply" "nightly job" warn "exited 1" . '{"mac/nightly-job": "k0"}'
+sec "an acknowledgment with time left" "nightly job" ok "exited 1 (ack)" . "{\"mac/nightly-job\": {\"key\": \"k1\", \"until\": $((NOW + 60))}}"
+sec "an acknowledgment that has lapsed" "nightly job" warn "exited 1" . "{\"mac/nightly-job\": {\"key\": \"k1\", \"until\": $((NOW - 60))}}"
+sec "a timed acknowledgment of another key" "nightly job" warn "exited 1" . "{\"mac/nightly-job\": {\"key\": \"k0\", \"until\": $((NOW + 60))}}"
 
 # summary <description> <want "state summary"> [jq edit to the raw section]
 summary() {
