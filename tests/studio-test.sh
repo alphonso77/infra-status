@@ -90,11 +90,17 @@ check "no log yet" nightly warn "no log matching" '.probe.jobs[0].log_file = nul
 
 # Acknowledged job warnings: hidden for this run only
 FAILED='.probe.jobs[0].first_error = "filing failed: twg"'
-RUN="$(( DUE + 180 ))/$DUE/true"
+RUN="$(( DUE + 180 ))/$DUE/true/false"
 check "acknowledged warning reads ok" nightly ok "filing failed" "$FAILED" . "{\"com.example.nightly\": \"$RUN\"}"
 check "acknowledgment for an older run doesn't apply" nightly warn "filing failed" "$FAILED" . '{"com.example.nightly": "1/2/true"}'
 check "a new run brings the warning back" nightly warn "filing failed" "$FAILED | .probe.jobs[0].log_mtime += 86400 | .probe.jobs[0].last_due += 86400" . "{\"com.example.nightly\": \"$RUN\"}"
 check "next due time passes with no run: missed shows despite the ack" nightly warn "missed its" "$FAILED | .probe.jobs[0].last_due += 86400 | .probe.now += 86400" . "{\"com.example.nightly\": \"$RUN\"}"
+# Acknowledged inside the grace window, before the run is due: once the grace
+# period passes with no run, "missed" must show despite the acknowledgment.
+OLD="$FAILED | .probe.jobs[0].log_mtime = ($DUE - 86400 + 180)"
+GRACE_KEY="$(( DUE - 86400 + 180 ))/$DUE/true/false"
+check "ack in the grace window: still acknowledged inside it" nightly ok "filing failed" "$OLD | .probe.now = ($DUE + 600)" . "{\"com.example.nightly\": \"$GRACE_KEY\"}"
+check "ack in the grace window doesn't hide the missed run after it" nightly warn "missed its" "$OLD | .probe.now = ($DUE + 3600)" . "{\"com.example.nightly\": \"$GRACE_KEY\"}"
 got=$(jq -n --argjson now $NOW --argjson cfg "$CFG" --argjson remote "$(jq -c "$FAILED" <<< "$REMOTE")" --argjson tm "$TM" \
   --argjson acks "{\"com.example.nightly\": \"$RUN\"}" -f "$ROOT/lib/studio.jq" | jq -r '"\(.state) \(.issues | length) \(.rows[] | select(.name == "nightly") | .acknowledged)"')
 if [ "$got" = "ok 0 true" ]; then echo "ok   acknowledged: section ok, no issue, row flagged"

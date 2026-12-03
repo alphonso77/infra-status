@@ -92,10 +92,11 @@ $remote.reach as $reach
       | ($j.log_mtime != null and $j.last_due != null and $j.log_mtime >= $j.last_due) as $ran
       | ($j.log_mtime != null and $j.log_mtime >= $p.boot) as $since_boot
       | ($j.last_exit | exit_code) as $exit
+      | (($ran | not) and $j.last_due != null and ($p.now - $j.last_due) > $cfg.job_grace_minutes * 60) as $missed
       | ( if ($j.loaded | not) then row($name; "warn"; "not loaded on the Studio (moved? remove it from the config if so)")
         elif $j.running then row($name; "ok"; "running now")
         elif $j.log_file == null then row($name; "warn"; "no log matching \($c.log)")
-        elif ($ran | not) and $j.last_due != null and ($p.now - $j.last_due) > $cfg.job_grace_minutes * 60 then
+        elif $missed then
           row($name; "warn"; "missed its \($j.last_due | hhmm) run"
             + (if $j.last_due < $p.boot then " (the Studio was off or restarting)" else "" end)
             + "; last ran \($j.log_mtime | when)")
@@ -104,9 +105,9 @@ $remote.reach as $reach
         elif $j.first_error then row($name; "warn"; "\($j.first_error | clip) (\($j.log_mtime | when))")
         elif ($ran | not) and $j.last_due != null then row($name; "ok"; "due at \($c.at)")
         else row($name; "ok"; "ran \($j.log_mtime | when)" + (if $j.last_line then ": \($j.last_line | clip)" else "" end)) end )
-      # The run key names this run and this due time, so an acknowledgment lasts
-      # until the job runs again or misses its next run, whatever happens then.
-      | . + {label: $c.label, run: "\($j.log_mtime)/\($j.last_due)/\($j.loaded)"}
+      # The run key names this run, this due time and whether that run was missed,
+      # so an acknowledgment lasts until the job runs again or misses a run.
+      | . + {label: $c.label, run: "\($j.log_mtime)/\($j.last_due)/\($j.loaded)/\($missed)"}
       | if .state == "warn" and ($acks[.label] // null) == .run then .state = "ok" | .acknowledged = true else . end
     else empty end ] as $job_rows
 
