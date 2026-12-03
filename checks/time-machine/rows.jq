@@ -16,6 +16,11 @@ $in.config as $c
 | {
     rows: [row($name; worst([$level, (if $unmounted then "warn" else empty end)]);
                $text + (if $unmounted then "; \($c.volume) isn't mounted on \($in.host.name)" else "" end))
-           + {ack_key: "\($tm.latest // "none")/\($tm.found)/\($tm.mounted)", ack_ttl: (($c.ack_hours // 24) * 3600 | floor)}],
+           # The key names what warns: the backup's age level and an unmounted volume.
+           # An unknown mount (the host unreachable) counts as mounted, so an
+           # SSH hiccup doesn't end the acknowledgment, and a staleness warning
+           # that starts later isn't hidden by one for the volume.
+           + {ack_key: "\($tm.latest // "none")/\($tm.found)/\($level)/\(if $unmounted then "unmounted" else "mounted" end)",
+              ack_ttl: ((($c.ack_hours // 24) | tonumber? // 24) * 3600 | floor)}],
     summary: ($text | sub(";.*"; ""))
   }

@@ -75,8 +75,14 @@ tm "volume not mounted on the host" warn "TM isn't mounted on mac" '.mounted = f
 tm "thresholds from settings" ok "last backup 30h" ".latest = \"$(iso $((30 * 3600)))\"" '.config.warn_hours = 48'
 got=$(jq -n -L "$L" --argjson in "$(jq -nc --argjson h "$HOST" '{config: {destination_id: "D", ack_hours: 12}, host: $h}')" \
         --argjson tm "$TM" --argjson now $NOW -f "$ROOT/checks/time-machine/rows.jq" | jq -r '.rows[0] | "\(.ack_key) \(.ack_ttl)"')
-[ "$got" = "$(iso 3600)/true/true 43200" ] && echo "ok   tm: ack_key names the last backup; ack_hours sets the ttl" \
+[ "$got" = "$(iso 3600)/true/ok/mounted 43200" ] && echo "ok   tm: ack_key names the last backup; ack_hours sets the ttl" \
   || { echo "FAIL tm ack: $got"; fails=$((fails + 1)); }
+# tmkey <jq edit to $tm>: the ack_key for that state
+tmkey() { jq -n -L "$L" --argjson in "$(jq -nc --argjson h "$HOST" '{config: {destination_id: "D", volume: "V"}, host: $h}')" \
+            --argjson tm "$(jq -c "$1" <<< "$TM")" --argjson now $NOW -f "$ROOT/checks/time-machine/rows.jq" | jq -r '.rows[0].ack_key'; }
+[ "$(tmkey '.mounted = null')" = "$(tmkey .)" ] && echo "ok   tm: an unknown mount keeps the acknowledgment" || { echo "FAIL tm: unknown mount changes the key"; fails=$((fails + 1)); }
+[ "$(tmkey ".mounted = false | .latest = \"$(iso $((30 * 3600)))\"")" != "$(tmkey '.mounted = false')" ] \
+  && echo "ok   tm: a staleness warning after an unmounted one is new" || { echo "FAIL tm: staleness hidden by unmount ack"; fails=$((fails + 1)); }
 
 # --- ollama ----------------------------------------------------------------
 O='{"ok": true, "models": ["a:latest", "b:7b"], "loaded": ["a:latest"]}'
