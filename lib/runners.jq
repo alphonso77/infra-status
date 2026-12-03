@@ -97,8 +97,8 @@ def worst($levels): if any($levels[]; . == "down") then "down" elif ($levels | l
         state: worst([.issues[].level]),
         text: ((if .github then "\(.github.status), \(if .github.busy then "busy" else "idle" end)" else "not in GitHub" end)
                + (if .host.error then " · \(.host.error)"
-                  elif .host.busy then " · running \(.host.job) since \(.host.job_started | hhmm)"
-                  elif .host.last_finished then " · last \(.host.job) \(.host.last_result) at \(.host.last_finished | hhmm)"
+                  elif .host.busy then " · running \(.host.job) since \(.host.job_started | . as $t | try hhmm catch $t)"
+                  elif .host.last_finished then " · last \(.host.job) \(.host.last_result) at \(.host.last_finished | . as $t | try hhmm catch $t)"
                   else "" end))
       } ],
     runners: $runners,

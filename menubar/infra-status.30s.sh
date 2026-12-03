@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <xbar.title>infra-status</xbar.title>
-# <xbar.desc>Self-hosted GitHub Actions runners and a Mac Studio server, in one icon.</xbar.desc>
+# <xbar.desc>Self-hosted GitHub Actions runners (and more to come), in one icon.</xbar.desc>
 # <xbar.dependencies>gh,jq,ssh</xbar.dependencies>
 # <xbar.abouturl>https://github.com/alphonso77/infra-status</xbar.abouturl>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
@@ -47,7 +47,7 @@ jq -r --arg bin "$BIN" '
       (.rows[] | ("\(.name): \(.text)" | clean)
         + " | sfimage=\(if .text | test("offline|not in GitHub|unreachable") then "circle.slash" else "server.rack" end)"),
       (if .id == "runners" and (.jobs | length) > 0 then
-         .repo as $repo | "Jobs | size=11",
+         .repo as $repo | "---", "Jobs | size=11",
          (.jobs[] | ("\(.name) · run \(.run_id) · \(.status)"
                       + (if .on_runner and (.on_runner.busy | not) then " (\(.on_runner.name) finished it)" else "" end)
                      | clean)

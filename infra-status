@@ -127,10 +127,27 @@ collect_runners() {
   rm -rf "$tmp"
 }
 
+# section <id>: print one section as JSON. A section whose check fails (no
+# output, or not a section) becomes a down section naming the error, never a
+# silent ok.
+section() {
+  local out err
+  err=$(mktemp)
+  out=$("collect_$1" 2> "$err")
+  if jq -e 'type == "object" and (.state | type) == "string"' >/dev/null 2>&1 <<< "$out"; then
+    printf '%s\n' "$out"
+  else
+    jq -n --arg id "$1" --arg err "$(grep -v '^$' "$err" | head -1)" \
+      '{id: $id, title: (($id[:1] | ascii_upcase) + $id[1:]), state: "down", summary: "check failed",
+        rows: [], issues: [{level: "down", text: "\($id) check failed: \(if $err == "" then "no output" else $err end)"}]}'
+  fi
+  rm -f "$err"
+}
+
 # collect: print the status model (every enabled section, combined) as JSON.
 collect() {
   local s
-  for s in "${enabled[@]}"; do "collect_$s"; done \
+  for s in "${enabled[@]}"; do section "$s"; done \
     | jq -s --argjson now "$(date +%s)" -f "$ROOT/lib/combine.jq"
 }
 

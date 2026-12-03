@@ -54,9 +54,9 @@ def rows_body:
   bold("infra-status") + "  " + dim(.checked_at | hhmm) + "   " + tone(.state; .state | ascii_upcase),
   (.sections[] |
      "",
-     (if .id == "runners" then header + "  " + dim(.repo) else header end),
+     (if .repo then header + "  " + dim(.repo) else header end),
      "",
-     (if .id == "runners" then runners_body else rows_body end)),
+     (if .runners then runners_body else rows_body end)),
   (if (.issues | length) > 0 then
      "", bold("Issues"),
      (.issues[] | "  " + tone(.level; "!") + " " + .text)
