@@ -56,7 +56,13 @@ On stdout, one JSON object:
   need more than rows (gha-runners puts its runners and jobs there).
 
 If the check exits without printing that object, its row becomes `down` with
-the first line of its stderr, so a broken check is never silent. Exit 64 with
+the first line of its stderr, so a broken check is never silent. So does a row
+whose state isn't ok, warn or down.
+
+A section with a `cache_ttl` reuses its checks' last output for that long. A
+check that is cheap and local, and should run on every refresh anyway, ships an
+empty-or-not file called `no-cache` next to `check` (a user can also set
+`"cache": false` or `true` on the entry). Exit 64 with
 a message on stderr for a setting that's missing or wrong.
 
 The built-in checks are examples to start from. `ollama` is the simplest:

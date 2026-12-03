@@ -93,7 +93,8 @@ find_check() {
 problems=$(jq -r '
   def hostref($h; $where): if $h != null and (.hosts | has($h) | not) then "\($where): no host \"\($h)\" in hosts" else empty end;
   . as $c
-  | (.hosts | keys[] | select(test("^[A-Za-z0-9._-]+$") | not) | "host name \"\(.)\": use letters, digits, . _ and - only"),
+  | if (.sections | all(type == "object") | not) then "every entry in sections must be an object" else
+    (.hosts | keys[] | select(test("^[A-Za-z0-9._-]+$") | not) | "host name \"\(.)\": use letters, digits, . _ and - only"),
     (.hosts | to_entries[] | select((.value | type) != "object" or ((.value.ssh | type) != "string" and .value.local != true))
              | "host \(.key): needs ssh (a destination) or local: true"),
     (if (.sections | length) == 0 then "no sections" else empty end),
@@ -103,7 +104,11 @@ problems=$(jq -r '
         ($c | hostref($s.host; "section \($s.id)")),
         (if (.checks | type) != "array" or (.checks | length) == 0 then "section \(.id): no checks" else empty end),
         ((.checks // [])[] | select(type == "object") | . as $k | $c | hostref($k.host; "section \($s.id)")),
-        ((.checks // [])[] | select((type != "object") or (.type | type) != "string") | "section \($s.id): every check needs a type"))
+        ((.checks // [])[] | select((type != "object") or (.type | type) != "string") | "section \($s.id): every check needs a type"),
+        ((.checks // [])[] | objects | select(.type == "gha-runners") | (.runners // [])[] | . as $r | $c | hostref($r.host; "section \($s.id), runner \($r.name)")),
+        ((.checks // [])[] | objects | select((.type == "scheduled-job" or .type == "doctor") and .host == null and $s.host == null)
+          | "section \($s.id): \(.type) \(.name // .label // "") needs a host (on the check or its section)"))
+    end
 ' <<< "$CFG")
 [ -z "$problems" ] || die "config problems:"$'\n'"$problems"
 while read -r t; do
@@ -132,41 +137,64 @@ run_check() {
   err=$(mktemp)
   out=$(printf '%s' "$input" | "$script" 2> "$err")
   if jq -e 'type == "object" and (.rows | type) == "array"' >/dev/null 2>&1 <<< "$out"; then
-    jq -c --argjson c "$c" '. + {type: $c.type, name: ($c.name // null)}' <<< "$out"
+    # A state other than ok, warn or down is a broken check, not an ok one.
+    jq -c --argjson c "$c" '. + {type: $c.type, name: ($c.name // null)}
+      | .rows |= map(if (.state | IN("ok", "warn", "down")) then .
+                     else .text = "\(.text // "") (unknown state \(.state | tojson))" | .state = "down" end)' <<< "$out"
   else
     jq -nc --argjson c "$c" --arg out "$out" --arg err "$(grep -v '^$' "$err" | head -1)" \
       '{type: $c.type, name: ($c.name // null),
-        rows: [{name: ($c.name // $c.type), state: "down",
+        rows: [{name: ($c.name // $c.label // $c.type), state: "down",
                 text: "\($c.type) check failed: \(if $err != "" then $err elif $out == "" then "no output" else "invalid output" end)"}]}'
   fi
   rm -f "$err"
 }
 
-# gather_section <section json>: check a section now; print its raw form, the
-# input lib/section.jq assembles.
+# uncached <check json>: true if the check is re-run on every refresh, even
+# when its section's last check is reused: its own "cache": false, or a type
+# that ships a no-cache file because it's cheap and local (time-machine).
+uncached() {
+  local c=$1 script
+  case $(jq -r '.cache' <<< "$c") in false) return 0 ;; true) return 1 ;; esac
+  script=$(find_check "$(jq -r .type <<< "$c")") && [ -f "$(dirname "$script")/no-cache" ]
+}
+
+# gather_section <section json> [cached raw]: check a section now and print its
+# raw form, the input lib/section.jq assembles. Given the raw form of its last
+# check, run only the uncached checks, with the host states recorded then.
 gather_section() {
-  local sec=$1 tmp h n i c script hname hs input
+  local sec=$1 old=${2:-} tmp h n i c script hname hs input
   tmp=$(mktemp -d)
-  # Host states first: the section's host and any host a check names.
-  while read -r h; do
-    [ -n "$h" ] && host_state "$h" > "$tmp/host-$h.json" &
-  done < <(jq -r '[.host // empty, (.checks[].host // empty)] | unique[]' <<< "$sec")
-  wait
+  if [ -n "$old" ]; then
+    jq -c '([.host] + .other_hosts)[] | select(. != null)' <<< "$old" | while read -r h; do
+      printf '%s\n' "$h" > "$tmp/host-$(jq -r .name <<< "$h").json"
+    done
+  else
+    # Host states first: the section's host and any host a check names.
+    while read -r h; do
+      [ -n "$h" ] && host_state "$h" > "$tmp/host-$h.json" &
+    done < <(jq -r '[.host // empty, (.checks[].host // empty)] | unique[]' <<< "$sec")
+    wait
+  fi
   n=$(jq '.checks | length' <<< "$sec")
   for ((i = 0; i < n; i++)); do
     c=$(jq -c ".checks[$i]" <<< "$sec")
+    if [ -n "$old" ] && ! uncached "$c"; then
+      jq -c ".checks[$i]" <<< "$old" > "$tmp/check.$i"
+      continue
+    fi
     script=$(find_check "$(jq -r .type <<< "$c")")
     hname=$(jq -r --argjson s "$sec" '.host // $s.host // empty' <<< "$c")
     hs=null
-    [ -n "$hname" ] && hs=$(jq -c -L "$LIB" 'include "common"; . + {up: host_up}' "$tmp/host-$hname.json")
+    [ -n "$hname" ] && [ -f "$tmp/host-$hname.json" ] && hs=$(jq -c -L "$LIB" 'include "common"; . + {up: host_up}' "$tmp/host-$hname.json")
     input=$(jq -nc --argjson c "$c" --argjson h "$hs" --arg s "$(jq -r .id <<< "$sec")" '{config: $c, host: $h, section: $s}')
     run_check "$script" "$input" "$c" > "$tmp/check.$i" &
   done
   wait
-  jq -n --argjson sec "$sec" --argjson now "$(date +%s)" \
+  jq -n --argjson sec "$sec" --argjson now "$(date +%s)" --argjson old "${old:-null}" \
     --slurpfile hosts <(for f in "$tmp"/host-*.json; do if [ -f "$f" ]; then cat "$f"; fi; done) \
     --slurpfile checks <(for ((i = 0; i < n; i++)); do cat "$tmp/check.$i"; done) \
-    '{id: $sec.id, title: ($sec.title // $sec.id), fetched_at: $now,
+    '{id: $sec.id, title: ($sec.title // $sec.id), fetched_at: ($old.fetched_at // $now),
       host: (if $sec.host then $hosts | map(select(.name == $sec.host)) | first else null end),
       other_hosts: [$hosts[] | select(.name != $sec.host)],
       checks: $checks}'
@@ -174,7 +202,8 @@ gather_section() {
 }
 
 # collect_section <id>: print the section, assembled. Sections with a cache_ttl
-# keep their last check, reused under --cached while younger than that.
+# keep their last check, reused under --cached while younger than that (all
+# but the uncached checks, which run every time).
 collect_section() {
   local id=$1 sec ttl key cache raw="" acks
   sec=$(jq -c --arg id "$id" '.sections[] | select(.id == $id)' <<< "$CFG")
@@ -185,7 +214,9 @@ collect_section() {
      && [ $(( $(date +%s) - $(stat -f %m "$cache") )) -lt "$ttl" ]; then
     raw=$(cat "$cache")
   fi
-  if ! jq -e '.checks | type == "array"' >/dev/null 2>&1 <<< "$raw"; then
+  if jq -e '.checks | type == "array"' >/dev/null 2>&1 <<< "$raw"; then
+    raw=$(gather_section "$sec" "$raw")
+  else
     raw=$(gather_section "$sec")
     if [ "$ttl" -gt 0 ]; then
       mkdir -p "$CACHE_DIR" && printf '%s\n' "$raw" > "$cache.$$" && mv "$cache.$$" "$cache"
@@ -243,7 +274,7 @@ if [ -n "$ack$unack" ]; then
     exit 0
   fi
   case $ack in
-    */*) case " ${enabled[*]} " in *" ${ack%%/*} "*) enabled=("${ack%%/*}") ;; *) die "no section \"${ack%%/*}\"" ;; esac ;;
+    */*) case " ${enabled[*]} " in *" ${ack%%/*} "*) enabled=("${ack%%/*}") ;; esac ;;  # else a row name with a /
   esac
   cached=1
   found=$(ACKS_OVERRIDE='{}' collect | jq -c --arg r "$ack" \

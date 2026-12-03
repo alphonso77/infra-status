@@ -16,6 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 . "$INFRA_STATUS_LIB/host.sh"
 input=$(cat)
 jq -e '.config.command and (.config.rows | type == "array")' <<< "$input" >/dev/null || { echo "needs command and rows" >&2; exit 64; }
+jq -e '.host' <<< "$input" >/dev/null || { echo "needs a host (on the check or its section)" >&2; exit 64; }
 jq -e '.host.up' <<< "$input" >/dev/null || { echo '{"rows": []}'; exit 0; }
 out=$(on_host "$(jq -r .host.name <<< "$input")" "$here/probe.sh" "DOCTOR_COMMAND=$(jq -r .config.command <<< "$input")" 2>/dev/null)
 jq -Rs -L "$INFRA_STATUS_LIB" --argjson in "$input" -f "$here/rows.jq" <<< "$out"

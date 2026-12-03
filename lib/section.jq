@@ -36,9 +36,10 @@ def host_row($label):
 | [ ([$host_row | select(. != null)] + $other_rows)[] | select(.state != "ok") | {level: .state, text: "\(.name): \(.text)"} ] as $host_issues
 | ($host_issues + [ $checks[] | if .issues then .issues[]
                                else .rows[] | select(.state != "ok") | {level: .state, text: "\(.name): \(.text)"} end ]) as $issues
-| ((if $host_row and $host_row.state != "ok" then $host_row.text
-    else [ $checks[].summary | select(. != null and . != "") ] | join(", ") end)
-   + (if ($issues | length) > 0 then ", \(plural($issues | length; "issue"))" else "" end)) as $summary
+| ([ (if $host_row and $host_row.state != "ok" then $host_row.text
+      else $checks[].summary | select(. != null and . != "") end),
+     (if ($issues | length) > 0 then plural($issues | length; "issue") else empty end) ]
+   | if length == 0 then "all ok" else join(", ") end) as $summary
 | (reduce $checks[] as $c ({}; . + ($c.extra // {})))
   + {
       id: $sid,
