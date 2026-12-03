@@ -37,6 +37,9 @@ jq -r --arg bin "$BIN" '
   def color: if . == "ok" then "#2E9E44" elif . == "warn" then "#E8A317" else "#D23F31" end;
   (.sections | map(select(.id == "runners")) | first) as $runners
   | (.sections | map(select(.id == "studio")) | first) as $studio
+  # SwiftBar hands Terminal one command line, where a leading ~ would expand to
+  # this Mac's home. ssh runs remote commands from the server's home folder, so
+  # the rc-doctor shortcut drops "~/" and uses the path relative to it.
   | ($runners.busy // 0) as $busy
   | (.issues | length) as $n
   # Menu bar title: an icon, plus a few words only when there is something to see.
@@ -62,7 +65,7 @@ jq -r --arg bin "$BIN" '
     "Watch in Terminal | bash=\($bin | clean) param1=-w terminal=true",
     (if $studio.ssh then
        "ssh \($studio.ssh | clean) in Terminal | bash=/usr/bin/ssh param1=\($studio.ssh | clean) terminal=true",
-       "Run rc-doctor in Terminal | bash=/usr/bin/ssh param1=-t param2=\($studio.ssh | clean) param3=\($studio.rc_doctor | clean | sub("^~"; "\\~")) terminal=true"
+       "Run rc-doctor in Terminal | bash=/usr/bin/ssh param1=-t param2=\($studio.ssh | clean) param3=\($studio.rc_doctor | clean | sub("^~/"; "")) terminal=true"
      else empty end),
     "Refresh now | bash=\($bin | clean) param1=--clear-cache terminal=false refresh=true"
 ' <<< "$model"
