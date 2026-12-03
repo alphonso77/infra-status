@@ -7,7 +7,7 @@
 #            probe: lib/studio-probe.sh's object, or {error}
 #            ollama: null (not configured) or {ok, models[], loaded[], error}
 #   $tm      null (not configured) or {found, latest (ISO, completed backups only), running, result}
-# Output: a section {id, title, state, summary, rows[], issues[], fetched_at}.
+# Output: a section {id, title, state, summary, rows[], issues[], fetched_at, ssh, rc_doctor}.
 
 def worst($levels): if any($levels[]; . == "down") then "down" elif any($levels[]; . == "warn") then "warn" else "ok" end;
 def dur: if . == null then "?"
@@ -110,6 +110,8 @@ $remote.reach as $reach
 | {
     id: "studio",
     title: "Studio",
+    ssh: $cfg.ssh,
+    rc_doctor: $cfg.rc_doctor,
     fetched_at: ($remote.fetched_at | todate),
     state: worst([$rows[].state]),
     summary: ((if $reach_row.state != "ok" then $reach_row.text
