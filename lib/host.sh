@@ -9,7 +9,17 @@
 #               at a FileVault prompt (see host_state)
 #   local       this Mac itself; no SSH
 
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8)
+# One SSH connection per host, shared: the first call to a host (the section's
+# facts probe) opens it and the checks' calls run as sessions inside it. It
+# stays open 60 s after the last session, so the next refresh reuses it, and the
+# keepalives end it within ~10 s if the network changes under it (sleep, a
+# move between networks). sshd allows 10 sessions per connection by default;
+# past that, a call falls back to its own connection. The socket folder is
+# short and private: a ControlPath must be under 104 characters.
+SSH_MUX_DIR=${SSH_MUX_DIR:-/tmp/infra-status-$(id -u)}
+[ -d "$SSH_MUX_DIR" ] || (umask 077; mkdir -p "$SSH_MUX_DIR")
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2
+          -o ControlMaster=auto -o "ControlPath=$SSH_MUX_DIR/%C" -o ControlPersist=60)
 
 host_field() { jq -r --arg h "$1" --arg f "$2" '.[$h][$f] // empty' <<< "$INFRA_STATUS_HOSTS"; }
 
