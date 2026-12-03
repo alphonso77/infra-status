@@ -81,6 +81,9 @@ check "exited 1" nightly warn "exited 1" '.probe.jobs[0].last_exit = 256 | .prob
 check "exit 0 but an error line" nightly warn "filing failed: twg" '.probe.jobs[0].first_error = "filing failed: twg"'
 check "just rebooted: status 0 isn't read as a result" nightly ok "ran" ".probe.boot = ($DUE + 600) | .probe.jobs[0].last_exit = 0"
 check "just rebooted: an old non-zero status is ignored too" nightly ok "ran" ".probe.boot = ($DUE + 600) | .probe.jobs[0].last_exit = 256"
+check "killed by a signal" nightly warn "killed by signal 9" '.probe.jobs[0].last_exit = 9'
+check "a job with no time set: ran, not due 19:00" nightly ok "ran" '.probe.jobs[0].last_due = null'
+check "rc-doctor note shown, not counted as ok" "Remote Control" ok "2 checks ok; note: no sign-in status yet" '.probe.rc_doctor += [{group: "remote-control", level: "note", text: "no sign-in status yet"}]'
 check "not loaded (moved off the Studio)" nightly warn "not loaded on the Studio" '.probe.jobs[0].loaded = false'
 check "no log yet" nightly warn "no log matching" '.probe.jobs[0].log_file = null | .probe.jobs[0].log_mtime = null'
 

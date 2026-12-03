@@ -28,7 +28,8 @@ fi
 
 tm=null
 if [ -n "${TM_VOLUME:-}" ]; then
-  if df -P | awk -v m="/Volumes/$TM_VOLUME" '$NF == m {found=1} END {exit !found}'
+  # mount's "<dev> on <path> (<options>)" keeps a path with spaces whole; df's columns don't.
+  if mount | grep -qF " on /Volumes/$TM_VOLUME ("
   then tm='{"mounted":true}'; else tm='{"mounted":false}'; fi
 fi
 
@@ -47,8 +48,9 @@ jobs_json=$(
     # The newest file the log pattern matches (it may be a glob).
     file=""
     if [ -n "$log" ]; then
+      # Unquoted so the glob expands; IFS of a newline so spaces in the path don't split it.
       # shellcheck disable=SC2086
-      file=$(ls -t $log 2>/dev/null | head -1)
+      file=$(IFS=$'\n'; ls -t $log 2>/dev/null | head -1)
     fi
     mtime="" first_error="" last_line=""
     if [ -n "$file" ] && [ -f "$file" ]; then
@@ -63,10 +65,15 @@ jobs_json=$(
       last_line=$(printf '%s\n' "$block" | grep -v '^[[:space:]]*$' | tail -1)
     fi
     # The most recent time the job was due, by the Studio's own clock and zone.
+    # Yesterday's is found with -v-1d, not by subtracting 86400 s, so the
+    # wall-clock time holds across a daylight-saving change.
     due=""
     if [ -n "$at" ]; then
-      due=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date +%Y-%m-%d) $at:00" +%s 2>/dev/null)
-      [ -n "$due" ] && [ "$due" -gt "$now" ] && due=$((due - 86400))
+      today=$(date +%Y-%m-%d)
+      due=$(date -j -f '%Y-%m-%d %H:%M:%S' "$today $at:00" +%s 2>/dev/null)
+      if [ -n "$due" ] && [ "$due" -gt "$now" ]; then
+        due=$(date -j -v-1d -f '%Y-%m-%d %H:%M:%S' "$today $at:00" +%s 2>/dev/null)
+      fi
     fi
     "$JQ" -nc --arg label "$label" --argjson loaded "$([ $loaded = 0 ] && echo true || echo false)" \
       --arg status "$status" --arg pid "$pid" --arg file "$file" --arg mtime "$mtime" \

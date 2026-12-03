@@ -19,8 +19,10 @@ def hhmm: strflocaltime("%H:%M");
 def when: if $now - . < 72000 then hhmm else strflocaltime("%a %H:%M") end;
 def row($name; $state; $text): {name: $name, state: $state, text: $text};
 def clip: if length > 120 then .[:119] + "…" else . end;
-# launchd's LastExitStatus is a wait status: 256 is exit 1; a negative value is a signal.
-def exit_code: if . == null then null elif . < 0 then "signal \(-.)" elif . >= 256 then (. / 256 | floor) else . end;
+# `launchctl list <label>` gives LastExitStatus as a wait status: exit n is n * 256,
+# and a value from 1 to 255 is the signal that killed it (the plain table shows those negated).
+def exit_code: if . == null then null elif . < 0 then "signal \(-.)" elif . >= 256 then (. / 256 | floor)
+  elif . > 0 then "signal \(.)" else 0 end;
 
 $remote.reach as $reach
 | $remote.probe as $p
@@ -58,8 +60,10 @@ $remote.reach as $reach
         row($name; ($fails | map(if .group == "install" then "warn" else $fail_level end)) as $l | worst($l);
             $fails[0].text + (if ($fails | length) > 1 then " (+\($fails | length - 1) more)" else "" end))
       else row($name; "ok"; $checks | ok_text) end;
-  (if $up and $rcd then rcd_row("Tunnel"; ["tunnel"]; "down"; "running, private, asks for credentials") else null end) as $tunnel_row
-| (if $up and $rcd then rcd_row("Remote Control"; ["remote-control", "install"]; "down"; "rc-loop running, signed in, \(length) checks ok")
+  def oks: "\(map(select(.level == "ok")) | length) checks ok"
+           + (map(select(.level == "note"))[0].text | if . then "; note: \(.)" else "" end);
+  (if $up and $rcd then rcd_row("Tunnel"; ["tunnel"]; "down"; oks) else null end) as $tunnel_row
+| (if $up and $rcd then rcd_row("Remote Control"; ["remote-control", "install"]; "down"; oks)
    elif $up and ($p.rc_doctor | type) == "string" then row("Remote Control"; "warn"; $p.rc_doctor)
    else null end) as $rc_row
 
@@ -95,9 +99,9 @@ $remote.reach as $reach
             + (if $j.last_due < $p.boot then " (the Studio was off or restarting)" else "" end)
             + "; last ran \($j.log_mtime | when)")
         elif $since_boot and $exit != null and $exit != 0 then
-          row($name; "warn"; "exited \($exit) at \($j.log_mtime | when): \($j.first_error // $j.last_line // "see its log" | clip)")
+          row($name; "warn"; "\(if ($exit | type) == "string" then "killed by \($exit)" else "exited \($exit)" end) at \($j.log_mtime | when): \($j.first_error // $j.last_line // "see its log" | clip)")
         elif $j.first_error then row($name; "warn"; "\($j.first_error | clip) (\($j.log_mtime | when))")
-        elif ($ran | not) then row($name; "ok"; "due \($j.last_due + 86400 | hhmm)")
+        elif ($ran | not) and $j.last_due != null then row($name; "ok"; "due at \($c.at)")
         else row($name; "ok"; "ran \($j.log_mtime | when)" + (if $j.last_line then ": \($j.last_line | clip)" else "" end)) end
     else empty end ] as $job_rows
 

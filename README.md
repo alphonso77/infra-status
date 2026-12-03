@@ -62,8 +62,8 @@ Studio  WARN  Ollama 2 models, last backup 34m ago, 1 issue
 
 Reachable        ok    up 24h 20m, me logged in
 Ollama           ok    2 models, none loaded
-Tunnel           ok    running, private, asks for credentials
-Remote Control   ok    rc-loop running, signed in, 15 checks ok
+Tunnel           ok    3 checks ok
+Remote Control   ok    15 checks ok
 Time Machine     ok    last backup 34m ago
 nightly smoke    warn  exited 1 at 04:33: jira: Command failed: ...
 ```
