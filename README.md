@@ -155,7 +155,7 @@ Exit status is `0` ok, `1` warn, `2` down, `64` for a usage or setup error.
 `menubar/infra-status.30s.sh` is a [SwiftBar](https://swiftbar.app) plugin. It refreshes every 30 seconds (the `.30s` in the name) and shows:
 
 - in the menu bar: a check mark when all is well (plus "1 busy" while a job runs), an orange triangle with the issue count on a warning, a red stop sign when something is down
-- in the menu: a block per section with one line per runner or check, unfinished jobs (click to open the run), the issues, and shortcuts to GitHub Actions, a live `infra-status -w` in Terminal, and a manual refresh
+- in the menu: a block per section with one line per runner or check, unfinished jobs (click to open the run), the issues, and shortcuts to GitHub Actions, a live `infra-status -w` in Terminal, `ssh` to the server and its `rc-doctor` in Terminal, and a manual refresh (which also clears the cached Studio check)
 
 Set it up:
 
