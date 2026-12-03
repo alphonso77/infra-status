@@ -55,7 +55,7 @@ jq -r --arg bin "$BIN" '
        else empty end)),
     (if $n > 0 then "---", "Issues | size=11", (.issues[] | (.text | clean) + " | color=\(.level | color) size=12") else empty end),
     "---",
-    (if $runners then "Open GitHub Actions | href=https://github.com/\($runners.repo)/actions" else empty end),
+    (if $runners.repo then "Open GitHub Actions | href=https://github.com/\($runners.repo)/actions" else empty end),
     "Watch in Terminal | bash=\($bin | clean) param1=-w terminal=true",
     "Refresh now | refresh=true"
 ' <<< "$model"

@@ -11,8 +11,8 @@ def dur: if . == null then "?"
   elif . < 60 then "\(. | floor)s"
   elif . < 3600 then "\(. / 60 | floor)m"
   else "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m" end;
-def ago($t): (now - ($t | fromdateiso8601)) | dur;
-def hhmm: fromdateiso8601 | strflocaltime("%H:%M:%S");
+def ago($t): try ((now - ($t | fromdateiso8601)) | dur) catch "?";
+def hhmm: . as $t | try (fromdateiso8601 | strflocaltime("%H:%M:%S")) catch $t;
 def pad($n): tostring | . + (" " * ([$n - length, 0] | max));
 def header: bold(.title) + "  " + tone(.state; .state | ascii_upcase) + "  " + .summary;
 
