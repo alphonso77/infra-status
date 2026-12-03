@@ -29,11 +29,12 @@ REMOTE=$(jq -nc --argjson now $NOW --argjson boot $BOOT --argjson due $DUE '{
             first_error: null, last_line: "all good"}]}}')
 TM=$(jq -nc --arg latest "$(iso 3600)" '{found: true, latest: $latest, result: "0", running: false}')
 
-# check <description> <row name> <want state> <want text substring> [remote jq edit] [tm jq edit]
+# check <description> <row name> <want state> <want text substring> [remote jq edit] [tm jq edit] [acks json]
 check() {
-  local remote tm got state text
+  local remote tm got state text acks='{}'
+  [ $# -ge 7 ] && acks=$7
   remote=$(jq -c "${5:-.}" <<< "$REMOTE"); tm=$(jq -c "${6:-.}" <<< "$TM")
-  got=$(jq -n --argjson now $NOW --argjson cfg "$CFG" --argjson remote "$remote" --argjson tm "$tm" \
+  got=$(jq -n --argjson now $NOW --argjson cfg "$CFG" --argjson remote "$remote" --argjson tm "$tm" --argjson acks "$acks" \
           -f "$ROOT/lib/studio.jq" | jq -r --arg r "$2" '(.rows[] | select(.name == $r) | "\(.state)\t\(.text)") // "absent\t"')
   state=${got%%$'\t'*}; text=${got#*$'\t'}
   if [ "$state" = "$3" ] && [[ $text == *"$4"* ]]; then echo "ok   $1"
@@ -87,8 +88,26 @@ check "rc-doctor note shown, not counted as ok" "Remote Control" ok "2 checks ok
 check "not loaded (moved off the Studio)" nightly warn "not loaded on the Studio" '.probe.jobs[0].loaded = false'
 check "no log yet" nightly warn "no log matching" '.probe.jobs[0].log_file = null | .probe.jobs[0].log_mtime = null'
 
+# Acknowledged job warnings: hidden for this run only
+FAILED='.probe.jobs[0].first_error = "filing failed: twg"'
+RUN="$(( DUE + 180 ))/$DUE/true/false"
+check "acknowledged warning reads ok" nightly ok "filing failed" "$FAILED" . "{\"com.example.nightly\": \"$RUN\"}"
+check "acknowledgment for an older run doesn't apply" nightly warn "filing failed" "$FAILED" . '{"com.example.nightly": "1/2/true"}'
+check "a new run brings the warning back" nightly warn "filing failed" "$FAILED | .probe.jobs[0].log_mtime += 86400 | .probe.jobs[0].last_due += 86400" . "{\"com.example.nightly\": \"$RUN\"}"
+check "next due time passes with no run: missed shows despite the ack" nightly warn "missed its" "$FAILED | .probe.jobs[0].last_due += 86400 | .probe.now += 86400" . "{\"com.example.nightly\": \"$RUN\"}"
+# Acknowledged inside the grace window, before the run is due: once the grace
+# period passes with no run, "missed" must show despite the acknowledgment.
+OLD="$FAILED | .probe.jobs[0].log_mtime = ($DUE - 86400 + 180)"
+GRACE_KEY="$(( DUE - 86400 + 180 ))/$DUE/true/false"
+check "ack in the grace window: still acknowledged inside it" nightly ok "filing failed" "$OLD | .probe.now = ($DUE + 600)" . "{\"com.example.nightly\": \"$GRACE_KEY\"}"
+check "ack in the grace window doesn't hide the missed run after it" nightly warn "missed its" "$OLD | .probe.now = ($DUE + 3600)" . "{\"com.example.nightly\": \"$GRACE_KEY\"}"
+got=$(jq -n --argjson now $NOW --argjson cfg "$CFG" --argjson remote "$(jq -c "$FAILED" <<< "$REMOTE")" --argjson tm "$TM" \
+  --argjson acks "{\"com.example.nightly\": \"$RUN\"}" -f "$ROOT/lib/studio.jq" | jq -r '"\(.state) \(.issues | length) \(.rows[] | select(.name == "nightly") | .acknowledged)"')
+if [ "$got" = "ok 0 true" ]; then echo "ok   acknowledged: section ok, no issue, row flagged"
+else echo "FAIL acknowledged section"; echo "     want: ok 0 true"; echo "     got:  $got"; fails=$((fails + 1)); fi
+
 # Section state and summary
-got=$(jq -n --argjson now $NOW --argjson cfg "$CFG" --argjson remote "$REMOTE" --argjson tm "$TM" -f "$ROOT/lib/studio.jq" | jq -r '"\(.id) \(.state) \(.summary)"')
+got=$(jq -n --argjson now $NOW --argjson cfg "$CFG" --argjson remote "$REMOTE" --argjson tm "$TM" --argjson acks '{}' -f "$ROOT/lib/studio.jq" | jq -r '"\(.id) \(.state) \(.summary)"')
 want="studio ok Ollama 2 models, last backup 1h 0m ago"
 if [ "$got" = "$want" ]; then echo "ok   section: healthy summary"; else echo "FAIL section summary"; echo "     want: $want"; echo "     got:  $got"; fails=$((fails + 1)); fi
 

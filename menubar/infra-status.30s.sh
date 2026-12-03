@@ -50,8 +50,17 @@ jq -r --arg bin "$BIN" '
       "---",
       ("\(.title)\(if .repo then " · \(.repo)" else "" end): \(.state | ascii_upcase), \(.summary)" | clean)
         + " | color=\(.state | color)",
-      (.rows[] | ("\(.name): \(.text)" | clean)
-        + " | sfimage=\(if .text | test("offline|not in GitHub|unreachable") then "circle.slash" else "server.rack" end)"),
+      (.rows[] |
+        if .acknowledged then
+          ("\(.name): \(.text) (acknowledged)" | clean) + " | sfimage=checkmark.circle color=#8E8E93",
+          "--Show the warning again | bash=\($bin | clean) param1=--unack param2=\(.label | clean) terminal=false refresh=true"
+        else
+          ("\(.name): \(.text)" | clean)
+            + " | sfimage=\(if .text | test("offline|not in GitHub|unreachable") then "circle.slash" else "server.rack" end)",
+          (if .label and .state == "warn" then
+             "--Acknowledge until its next run | bash=\($bin | clean) param1=--ack param2=\(.label | clean) terminal=false refresh=true"
+           else empty end)
+        end),
       (if .id == "runners" and (.jobs | length) > 0 then
          .repo as $repo | "---", "Jobs | size=11",
          (.jobs[] | ("\(.name) · run \(.run_id) · \(.status)"

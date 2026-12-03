@@ -79,6 +79,8 @@ nightly smoke    warn  exited 1 at 04:33: jira: Command failed: ...
 
 How it works: one SSH round trip runs `lib/studio-probe.sh` on the server (read-only; it needs the `jq` that macOS 15 and later ship) and calls `rc-doctor --json --no-fetch` there. Ollama and Time Machine are checked from this Mac. After a reboot launchd reports exit 0 for a job that hasn't run yet, so a job's exit status only counts when its log shows a run since boot.
 
+A job's warning describes its last run, so it can stand for a day after the cause is fixed. Acknowledge it (`infra-status --ack <label>`, or "Acknowledge until its next run" under the row in the menu) and the row shows as `ack` and stops counting toward the state. It comes back when the job runs again, or misses its next run, if that run warns too; `--unack <label>` shows it again sooner. Acknowledgments are kept in `~/Library/Caches/infra-status/acks.json`. Only job rows can be acknowledged; the live checks can't.
+
 The network part is cached in `~/Library/Caches/infra-status/` for `cache_ttl` seconds (300): `-w` and the menu bar reuse it, a plain `infra-status` checks now, and the menu's "Refresh now" clears it.
 
 ## Setup
