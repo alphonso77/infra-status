@@ -9,7 +9,30 @@
 #               at a FileVault prompt (see host_state)
 #   local       this Mac itself; no SSH
 
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8)
+# One SSH connection per host, shared: the first call to a host opens it and
+# later calls run as sessions inside it. It stays open 60 s after the last
+# session, so the next refresh reuses it, and the keepalives end it within
+# ~10 s if the network changes under it (sleep, a move between networks).
+# sshd allows 10 sessions per connection by default; past that, a call falls
+# back to its own connection.
+#
+# ssh fails outright (rc 255, after logging in) when it can't create the
+# socket, so sharing is used only while the socket folder is safe and usable:
+# ours, mode 700, and short enough (ssh adds the 40-character %C and a
+# 17-character temporary suffix, and a socket path must be under 104).
+# Checked on every call, so a folder removed mid-way (-w) is made again.
+SSH_MUX_DIR=${SSH_MUX_DIR:-/tmp/infra-status-$(id -u)}
+SSH_BASE_OPTS=(-o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2)
+ssh_opts_set() {  # sets SSH_OPTS: the base options, plus sharing when the folder passes
+  SSH_OPTS=("${SSH_BASE_OPTS[@]}")
+  [ ${#SSH_MUX_DIR} -le 45 ] || return 0
+  [ -e "$SSH_MUX_DIR" ] || (umask 077; mkdir -p "$SSH_MUX_DIR") 2>/dev/null
+  if [ -d "$SSH_MUX_DIR" ] && [ ! -L "$SSH_MUX_DIR" ] && [ -O "$SSH_MUX_DIR" ] && [ -w "$SSH_MUX_DIR" ] \
+     && [ "$(stat -f %Lp "$SSH_MUX_DIR" 2>/dev/null)" = 700 ]; then
+    SSH_OPTS+=(-o ControlMaster=auto -o "ControlPath=$SSH_MUX_DIR/%C" -o ControlPersist=60)
+  fi
+}
+ssh_opts_set
 
 host_field() { jq -r --arg h "$1" --arg f "$2" '.[$h][$f] // empty' <<< "$INFRA_STATUS_HOSTS"; }
 
@@ -21,6 +44,7 @@ on_host() {
   local host=$1 file=$2 ssh wsl pre="" kv b64 rc
   shift 2
   jq -e --arg h "$host" 'has($h)' <<< "$INFRA_STATUS_HOSTS" >/dev/null || { echo "no host \"$host\" in the config" >&2; return 64; }
+  ssh_opts_set
   for kv in "$@"; do pre="${pre}export ${kv%%=*}=$(printf '%q' "${kv#*=}")"$'\n'; done
   ssh=$(host_field "$host" ssh); wsl=$(host_field "$host" wsl)
   if [ -z "$ssh" ]; then
@@ -58,7 +82,8 @@ host_state() {
     elif [ -n "$unlock" ]; then
       uerr=$(ssh "${SSH_OPTS[@]}" "$unlock" true 2>&1)
       if [ $? = 0 ]; then reach=no_tailscale
-      elif grep -q 'Permission denied' <<< "$uerr"; then reach=locked
+      # Only the login refusal ("Permission denied (publickey,...)"), not, say, a socket error.
+      elif grep -q 'Permission denied (' <<< "$uerr"; then reach=locked
       else reach=unreachable detail=$(grep -v '^$' <<< "$uerr" | head -1); fi
     else
       reach=unreachable detail=$(grep -v '^$' "$errf" | head -1)

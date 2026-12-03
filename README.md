@@ -83,7 +83,7 @@ Settings: `command` (run by bash on the host; `~` is the home folder there), `ro
 
 ## Setup
 
-Needs `jq` and `ssh`, key-based SSH to each host, and whatever the checks you use need (`gh` for `gha-runners`). Nothing is installed on the hosts; probes are sent over SSH each time.
+Needs `jq` and `ssh`, key-based SSH to each host, and whatever the checks you use need (`gh` for `gha-runners`). Nothing is installed on the hosts; probes are sent over SSH each time. All of a host's probes share one SSH connection (ControlMaster, with sockets in `/tmp/infra-status-<uid>/`), which stays open for 60 seconds after the last one so the next refresh reuses it.
 
 ```sh
 git clone https://github.com/alphonso77/infra-status
