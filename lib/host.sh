@@ -1,0 +1,72 @@
+# Host access, shared by infra-status and the checks. Source it; it needs
+# INFRA_STATUS_HOSTS (the config's hosts object, as JSON) and INFRA_STATUS_LIB.
+# bash 3.2 compatible (macOS's /bin/bash).
+#
+# A host is {ssh, wsl, unlock_ssh} or {local: true}:
+#   ssh         an SSH destination (a ~/.ssh/config Host works)
+#   wsl         run inside this WSL distribution (the SSH shell is Windows cmd.exe)
+#   unlock_ssh  a second way in that answers while the host's own network is down or
+#               at a FileVault prompt (see host_state)
+#   local       this Mac itself; no SSH
+
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8)
+
+host_field() { jq -r --arg h "$1" --arg f "$2" '.[$h][$f] // empty' <<< "$INFRA_STATUS_HOSTS"; }
+
+# on_host <host> <script file> [NAME=value ...]: run a bash script on a host
+# with those variables set, and print what it prints. The script travels as
+# base64, so no shell on the way can mangle it, and its stderr is passed
+# through. Returns ssh's 255 when it couldn't connect, else the script's status.
+on_host() {
+  local host=$1 file=$2 ssh wsl pre="" kv b64 rc
+  shift 2
+  jq -e --arg h "$host" 'has($h)' <<< "$INFRA_STATUS_HOSTS" >/dev/null || { echo "no host \"$host\" in the config" >&2; return 64; }
+  for kv in "$@"; do pre="${pre}export ${kv%%=*}=$(printf '%q' "${kv#*=}")"$'\n'; done
+  ssh=$(host_field "$host" ssh); wsl=$(host_field "$host" wsl)
+  if [ -z "$ssh" ]; then
+    { printf '%s' "$pre"; cat "$file"; } | bash
+    return
+  fi
+  b64=$({ printf '%s' "$pre"; cat "$file"; } | base64 | tr -d '\n')
+  if [ -n "$wsl" ]; then
+    # wsl.exe output is UTF-16-ish over SSH; strip NULs and CRs.
+    ssh "${SSH_OPTS[@]}" "$ssh" "wsl -d $wsl -- bash -c \"echo $b64 | base64 -d | bash\"" | tr -d '\000\r'
+    rc=${PIPESTATUS[0]}
+    return "$rc"
+  fi
+  ssh "${SSH_OPTS[@]}" "$ssh" "echo $b64 | base64 -d | bash"
+}
+
+# host_state <host>: print {name, ssh, reach: {state, detail}, facts} as JSON.
+# reach.state is ok, probe_failed, tailscale_off, no_tailscale, locked or unreachable.
+# When SSH can't connect, work out why: this Mac's Tailscale is off, the host's
+# own Tailscale is down (the unlock path still answers), or it's locked at
+# FileVault (the unlock path refuses keys).
+host_state() {
+  local host=$1 out rc errf reach=ok detail="" facts=null unlock ts uerr
+  errf=$(mktemp)
+  out=$(on_host "$host" "$INFRA_STATUS_LIB/facts-probe.sh" 2> "$errf"); rc=$?
+  if [ $rc = 0 ] && grep -q '^now=[0-9]' <<< "$out"; then
+    facts=$(jq -Rs -L "$INFRA_STATUS_LIB" 'include "common"; kv | {now: (.now | num), boot: (.boot | num), os, console_user}' <<< "$out")
+  elif [ $rc != 255 ]; then
+    reach=probe_failed detail="exit $rc: $(grep -v '^$' "$errf" | head -1)"
+  else
+    unlock=$(host_field "$host" unlock_ssh)
+    ts=${INFRA_STATUS_TAILSCALE:-/Applications/Tailscale.app/Contents/MacOS/Tailscale}
+    if [ -x "$ts" ] && [ "$("$ts" status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null)" != Running ]; then
+      reach=tailscale_off
+    elif [ -n "$unlock" ]; then
+      uerr=$(ssh "${SSH_OPTS[@]}" "$unlock" true 2>&1)
+      if [ $? = 0 ]; then reach=no_tailscale
+      elif grep -q 'Permission denied' <<< "$uerr"; then reach=locked
+      else reach=unreachable detail=$(grep -v '^$' <<< "$uerr" | head -1); fi
+    else
+      reach=unreachable detail=$(grep -v '^$' "$errf" | head -1)
+    fi
+  fi
+  rm -f "$errf"
+  jq -nc --arg name "$host" --arg ssh "$(host_field "$host" ssh)" --arg unlock "$(host_field "$host" unlock_ssh)" \
+    --arg reach "$reach" --arg detail "$detail" --argjson facts "$facts" \
+    '{name: $name, ssh: (if $ssh == "" then null else $ssh end), unlock_ssh: (if $unlock == "" then null else $unlock end),
+      reach: {state: $reach, detail: (if $detail == "" then null else $detail end)}, facts: $facts}'
+}

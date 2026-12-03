@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Feeds made-up GitHub and runner states through lib/runners.jq and checks the
-# issues it raises. No network. Run: tests/model-test.sh
+# Feeds made-up GitHub and runner states through checks/gha-runners/rows.jq
+# and checks the issues it raises, then lib/combine.jq. No network. Run: tests/model-test.sh
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 NOW=1800000000
@@ -25,7 +25,7 @@ check() {
   local got
   got=$(jq -n --arg repo o/r --argjson now $NOW --arg gherr "" \
     --argjson gh '{"runners":[{"name":"r1","status":"online","busy":false,"labels":[]},{"name":"r2","status":"online","busy":false,"labels":[]}]}' \
-    --argjson hosts "$3" --argjson jobs "$4" -f "$ROOT/lib/runners.jq" | jq -r '[.jobs[].issues[].text] | join(" | ")')
+    --argjson hosts "$3" --argjson jobs "$4" -f "$ROOT/checks/gha-runners/rows.jq" | jq -r '[.extra.jobs[].issues[].text] | join(" | ")')
   if { [ -z "$2" ] && [ -z "$got" ]; } || { [ -n "$2" ] && [[ $got == *"$2"* ]]; }; then
     echo "ok   $1"
   else
@@ -54,9 +54,11 @@ check "two jobs in one run: r1 finished one, r2 still running the other" "" \
 # Section shape: state, rows and the per-runner row state.
 got=$(jq -n --arg repo o/r --argjson now $NOW --arg gherr "" \
   --argjson gh '{"runners":[{"name":"r1","status":"offline","busy":false,"labels":[]},{"name":"r2","status":"online","busy":false,"labels":[]}]}' \
-  --argjson hosts "[$idle_r1, $(host r2 false 400 900 800)]" --argjson jobs '[]' -f "$ROOT/lib/runners.jq" \
-  | jq -r '[.id, .state, (.rows | map("\(.name)=\(.state)") | join(",")), .summary] | join(" ")')
-want="runners down r1=down,r2=ok 1/2 online, 0 busy, 1 issue"
+  --argjson hosts "[$idle_r1, $(host r2 false 400 900 800)]" --argjson jobs '[]' -f "$ROOT/checks/gha-runners/rows.jq" \
+  | jq -c --argjson now $NOW '{id: "runners", title: "Runners", fetched_at: $now, host: null, checks: [. + {type: "gha-runners"}]}' \
+  | jq -L "$ROOT/lib" --argjson now $NOW --argjson acks '{}' -f "$ROOT/lib/section.jq" \
+  | jq -r '[.id, .state, (.rows | map("\(.name)=\(.state)") | join(",")), .summary, .repo] | join(" ")')
+want="runners down r1=down,r2=ok 1/2 online, 0 busy, 1 issue o/r"
 if [ "$got" = "$want" ]; then echo "ok   runners section: offline runner makes the row and section down"
 else echo "FAIL runners section shape"; echo "     want: $want"; echo "     got:  $got"; fails=$((fails + 1)); fi
 
@@ -64,7 +66,7 @@ else echo "FAIL runners section shape"; echo "     want: $want"; echo "     got:
 # combine <expected "state|summary|issue sections"> <sections json>
 combine() {
   local got
-  got=$(jq --argjson now $NOW -f "$ROOT/lib/combine.jq" <<< "$2" \
+  got=$(jq --argjson now $NOW --argjson menu '[]' -f "$ROOT/lib/combine.jq" <<< "$2" \
     | jq -r '[.state, .summary, (.issues | map(.section) | join(","))] | join("|")')
   if [ "$got" = "$1" ]; then echo "ok   combine: $1"
   else echo "FAIL combine"; echo "     want: $1"; echo "     got:  $got"; fails=$((fails + 1)); fi

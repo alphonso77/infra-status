@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# infra-status: one status view for the machines you look after: self-hosted
-# GitHub Actions runners (GitHub's view next to each runner's own logs) and,
-# a Mac server (Ollama, Remote Control, Time Machine target, scheduled jobs).
-# Read-only everywhere. Needs jq and ssh, plus gh (logged in) for runners.
+# infra-status: one status view for the machines you look after. The config
+# names hosts and sections; each section is a list of checks (plugins in
+# checks/, or your own in ~/.config/infra-status/checks/). Read-only everywhere.
+# Needs jq and ssh; some checks need more (gha-runners needs gh).
 set -uo pipefail
 
 # Follow symlinks (e.g. ~/.local/bin/infra-status) back to the checkout.
@@ -12,29 +12,33 @@ while [ -L "$self" ]; do
   case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
 done
 ROOT=$(cd "$(dirname "$self")" && pwd -P)
+LIB=$ROOT/lib
 CONFIG=${INFRA_STATUS_CONFIG:-$HOME/.config/infra-status/config.json}
-SECTIONS=(runners studio)
+CONFIG_DIR=$(dirname "$CONFIG")
 CACHE_DIR=${INFRA_STATUS_CACHE:-$HOME/Library/Caches/infra-status}
+ACKS="$CACHE_DIR/acks.json"  # {"<section>/<row>": ack_key}; --clear-cache leaves it alone
 
 usage() {
   cat <<USAGE
 usage: infra-status [-w [seconds]] [--json | --oneline] [--no-color] [--only <section>] [--cached]
 
-  (no options)     print the status screen once
-  -w [seconds]     keep refreshing (default every 10 seconds); Ctrl-C to stop
-  --json           print the status model as JSON, for scripts and menu bars
-  --oneline        print one summary line, e.g. "OK 2/2 online, 1 busy"
-  --no-color       no ANSI colors
-  --only <section> check one section only: ${SECTIONS[*]}
-  --cached         reuse the Studio's last check while it's fresh (studio.cache_ttl,
-                   default 300 seconds); -w implies it. Without it, check now.
-  --clear-cache    forget the Studio's last check, so the next --cached run checks
-  --ack <label>    acknowledge a Studio job's warning until the job runs again
-                   (or misses its next run); it then shows as "ack", not warn
-  --unack <label>  show that job's warning again
+  (no options)      print the status screen once
+  -w [seconds]      keep refreshing (default every 10 seconds); Ctrl-C to stop
+  --json            print the status model as JSON, for scripts and menu bars
+  --oneline         print one summary line, e.g. "OK 2/2 online, 1 busy"
+  --no-color        no ANSI colors
+  --only <section>  check one section only (its id in the config)
+  --cached          reuse a section's last check while it's fresh (its cache_ttl);
+                    -w implies it. Without it, check now.
+  --clear-cache     forget the last checks, so the next --cached run checks
+  --ack <row>       acknowledge a warning until its next run (or missed run); it then
+                    shows as "ack", not warn. <row> is the row name, or
+                    "<section>/<row-name>" (spaces as -) when two warnings share it
+  --unack <row>     show that warning again
+  --migrate-config  print a version 1 config (runners and studio keys) in the current shape
 
 Exit status: 0 ok, 1 warn, 2 down, 64 usage or setup error.
-Config: \$INFRA_STATUS_CONFIG, else ~/.config/infra-status/config.json
+Config: \$INFRA_STATUS_CONFIG, else ~/.config/infra-status/config.json, plus conf.d/*.json beside it.
 USAGE
 }
 
@@ -50,12 +54,14 @@ while [ $# -gt 0 ]; do
     --oneline) mode=oneline ;;
     --no-color) color=never ;;
     --cached) cached=1 ;;
-    --clear-cache) rm -f "$CACHE_DIR"/studio-*.json; exit 0 ;;
+    --clear-cache) rm -f "$CACHE_DIR"/section-*.json "$CACHE_DIR"/studio-*.json; exit 0 ;;
     --ack|--unack)
       [ -n "${2:-}" ] || { usage >&2; exit 64; }
       if [ "$1" = --ack ]; then ack=$2; else unack=$2; fi; shift ;;
-    --only)
-      case " ${SECTIONS[*]} " in *" ${2:-} "*) only=$2; shift ;; *) usage >&2; exit 64 ;; esac ;;
+    --only) [ -n "${2:-}" ] || { usage >&2; exit 64; }; only=$2; shift ;;
+    --migrate-config)
+      [ -f "$CONFIG" ] || die "no config at $CONFIG"
+      jq -f "$LIB/migrate-v1.jq" "$CONFIG"; exit ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 64 ;;
   esac
@@ -65,207 +71,142 @@ done
 command -v jq >/dev/null || die "jq is required"
 [ -f "$CONFIG" ] || die "no config at $CONFIG (start from config.example.json)"
 jq -e 'type == "object"' "$CONFIG" >/dev/null 2>&1 || die "$CONFIG is not a JSON object"
-
-# The sections to check: those in the config, narrowed by --only.
-enabled=()
-for s in "${SECTIONS[@]}"; do
-  [ -n "$only" ] && [ "$s" != "$only" ] && continue
-  jq -e --arg s "$s" 'has($s)' "$CONFIG" >/dev/null && enabled+=("$s")
-done
-[ ${#enabled[@]} -gt 0 ] || die "nothing to check: $CONFIG has no ${only:-runners} section"
-
-for s in "${enabled[@]}"; do
-  case $s in
-    runners)
-      for tool in gh ssh; do command -v $tool >/dev/null || die "$tool is required for the runners section"; done
-      repo=$(jq -re '.runners.repo' "$CONFIG") || die "config needs runners.repo: \"owner/name\""
-      jq -e '.runners.hosts | type == "array" and length > 0' "$CONFIG" >/dev/null || die "config needs runners.hosts: [{name, ssh}, ...]"
-      ;;
-    studio)
-      command -v ssh >/dev/null || die "ssh is required for the studio section"
-      jq -e '.studio.ssh | type == "string"' "$CONFIG" >/dev/null || die "config needs studio.ssh: the Studio's SSH host"
-      jq -e '(.studio.jobs // []) | all(.label and .log)' "$CONFIG" >/dev/null || die "each studio.jobs entry needs label and log"
-      ;;
-  esac
-done
-ACKS="$CACHE_DIR/acks.json"  # {job label: run key}; --clear-cache leaves it alone
-if [ -n "$ack$unack" ]; then
-  case " ${enabled[*]} " in *" studio "*) ;; *) die "--ack and --unack need a studio section" ;; esac
+if jq -e '(has("runners") or has("studio")) and (has("sections") | not)' "$CONFIG" >/dev/null; then
+  die "$CONFIG is a version 1 config. Convert it: infra-status --migrate-config > new.json, check it, then replace the old one"
 fi
-if [ "$color" = auto ]; then [ -t 1 ] && color=1 || color=0; else color=0; fi
 
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5)
+# The config: config.json, then conf.d/*.json, merged (lib/config.jq).
+CFG=$({ cat "$CONFIG"; for f in "$CONFIG_DIR"/conf.d/*.json; do if [ -f "$f" ]; then cat "$f"; fi; done; } \
+        | jq -sc -f "$LIB/config.jq") || die "couldn't read the config (is every conf.d file valid JSON?)"
 
-# runner_probe <index> <outfile>: run lib/runner-probe.sh on runner host <index>, save key=value lines.
-runner_probe() {
-  local i=$1 out=$2 host wsl dir b64 before rc
-  host=$(jq -r ".runners.hosts[$i].ssh" "$CONFIG")
-  wsl=$(jq -r ".runners.hosts[$i].wsl // empty" "$CONFIG")
-  dir=$(jq -r ".runners.hosts[$i].dir // empty" "$CONFIG")
-  b64=$({ printf 'RUNNER_DIR=%q\n' "$dir"; cat "$ROOT/lib/runner-probe.sh"; } | base64 | tr -d '\n')
-  before=$(date +%s)
-  if [ -n "$wsl" ]; then
-    # Windows host: the SSH shell is cmd.exe, so the script travels as base64
-    # and wsl.exe output is UTF-16-ish; strip NULs and CRs.
-    ssh "${SSH_OPTS[@]}" "$host" "wsl -d $wsl -- bash -c \"echo $b64 | base64 -d | bash\"" 2>/dev/null \
-      | tr -d '\000\r' > "$out.tmp"
-    rc=${PIPESTATUS[0]}
-  else
-    ssh "${SSH_OPTS[@]}" "$host" "echo $b64 | base64 -d | bash" > "$out.tmp" 2>/dev/null
-    rc=$?
-  fi
-  { cat "$out.tmp"; echo "ssh_rc=$rc"; echo "local_before=$before"; echo "local_after=$(date +%s)"; } > "$out"
-  rm -f "$out.tmp"
+# find_check <type>: the check's executable, yours first, then the built-in one.
+find_check() {
+  local d
+  case $1 in ''|*[!a-z0-9-]*) return 1 ;; esac
+  for d in "$CONFIG_DIR/checks" "$ROOT/checks"; do
+    [ -x "$d/$1/check" ] && { printf '%s\n' "$d/$1/check"; return 0; }
+  done
+  return 1
 }
 
-# collect_runners: print the Runners section as JSON.
-collect_runners() {
-  local tmp n i id gherr=""
+# Validate up front, so a mistake is one clear message, not a red section.
+problems=$(jq -r '
+  def hostref($h; $where): if $h != null and (.hosts | has($h) | not) then "\($where): no host \"\($h)\" in hosts" else empty end;
+  . as $c
+  | (.hosts | keys[] | select(test("^[A-Za-z0-9._-]+$") | not) | "host name \"\(.)\": use letters, digits, . _ and - only"),
+    (.hosts | to_entries[] | select((.value | type) != "object" or ((.value.ssh | type) != "string" and .value.local != true))
+             | "host \(.key): needs ssh (a destination) or local: true"),
+    (if (.sections | length) == 0 then "no sections" else empty end),
+    (.sections | map(.id) | group_by(.) | map(select(length > 1))[] | "section id \(.[0]) is used twice"),
+    (.sections[] | . as $s
+      | (if (.id | type) != "string" or (.id | test("^[a-z0-9_-]+$") | not) then "section \(.id): its id needs lowercase letters, digits, _ and - only" else empty end),
+        ($c | hostref($s.host; "section \($s.id)")),
+        (if (.checks | type) != "array" or (.checks | length) == 0 then "section \(.id): no checks" else empty end),
+        ((.checks // [])[] | select(type == "object") | . as $k | $c | hostref($k.host; "section \($s.id)")),
+        ((.checks // [])[] | select((type != "object") or (.type | type) != "string") | "section \($s.id): every check needs a type"))
+' <<< "$CFG")
+[ -z "$problems" ] || die "config problems:"$'\n'"$problems"
+while read -r t; do
+  find_check "$t" >/dev/null || die "no check called \"$t\" (looked in $CONFIG_DIR/checks and $ROOT/checks)"
+done < <(jq -r '[.sections[].checks[] | objects | .type | strings] | unique[]' <<< "$CFG")
+
+# The sections to check: all of them, or the one --only names.
+enabled=()
+while read -r s; do
+  [ -n "$only" ] && [ "$s" != "$only" ] && continue
+  enabled+=("$s")
+done < <(jq -r '.sections[].id' <<< "$CFG")
+[ ${#enabled[@]} -gt 0 ] || die "no section \"$only\"; the sections are: $(jq -r '[.sections[].id] | join(", ")' <<< "$CFG")"
+if [ "$color" = auto ]; then [ -t 1 ] && color=1 || color=0; else color=0; fi
+
+export INFRA_STATUS_LIB=$LIB
+INFRA_STATUS_HOSTS=$(jq -c .hosts <<< "$CFG"); export INFRA_STATUS_HOSTS
+INFRA_STATUS_TAILSCALE=$(jq -r '.tailscale_cli // "/Applications/Tailscale.app/Contents/MacOS/Tailscale"' <<< "$CFG"); export INFRA_STATUS_TAILSCALE
+. "$LIB/host.sh"
+
+# run_check <script> <input json> <check config>: print the check's output with
+# its type and name added. A check that fails (output that isn't {rows: [...]})
+# becomes a down row naming the error, never silence.
+run_check() {
+  local script=$1 input=$2 c=$3 out err
+  err=$(mktemp)
+  out=$(printf '%s' "$input" | "$script" 2> "$err")
+  if jq -e 'type == "object" and (.rows | type) == "array"' >/dev/null 2>&1 <<< "$out"; then
+    jq -c --argjson c "$c" '. + {type: $c.type, name: ($c.name // null)}' <<< "$out"
+  else
+    jq -nc --argjson c "$c" --arg out "$out" --arg err "$(grep -v '^$' "$err" | head -1)" \
+      '{type: $c.type, name: ($c.name // null),
+        rows: [{name: ($c.name // $c.type), state: "down",
+                text: "\($c.type) check failed: \(if $err != "" then $err elif $out == "" then "no output" else "invalid output" end)"}]}'
+  fi
+  rm -f "$err"
+}
+
+# gather_section <section json>: check a section now; print its raw form, the
+# input lib/section.jq assembles.
+gather_section() {
+  local sec=$1 tmp h n i c script hname hs input
   tmp=$(mktemp -d)
-  n=$(jq '.runners.hosts | length' "$CONFIG")
-  for ((i = 0; i < n; i++)); do runner_probe $i "$tmp/probe.$i" & done
-
-  gh api "repos/$repo/actions/runners" > "$tmp/runners.json" 2> "$tmp/gh.err" \
-    || { gherr=$(head -1 "$tmp/gh.err"); echo '{}' > "$tmp/runners.json"; }
-  for s in queued in_progress; do
-    gh api "repos/$repo/actions/runs?status=$s&per_page=20" --jq '.workflow_runs[].id' 2>/dev/null
-  done | sort -u > "$tmp/run_ids"
-  while read -r id; do
-    gh api "repos/$repo/actions/runs/$id/jobs" \
-      --jq '[.jobs[] | select(.status != "completed") | {run_id, name, status, created_at, runner_name}]' 2>/dev/null
-  done < "$tmp/run_ids" | jq -s 'add // []' > "$tmp/jobs.json"
+  # Host states first: the section's host and any host a check names.
+  while read -r h; do
+    [ -n "$h" ] && host_state "$h" > "$tmp/host-$h.json" &
+  done < <(jq -r '[.host // empty, (.checks[].host // empty)] | unique[]' <<< "$sec")
   wait
-
+  n=$(jq '.checks | length' <<< "$sec")
   for ((i = 0; i < n; i++)); do
-    jq -Rs --arg name "$(jq -r ".runners.hosts[$i].name" "$CONFIG")" \
-      '{name: $name, probe: (split("\n") | map(capture("^(?<key>[a-z_0-9]+)=(?<value>.*)$")) | from_entries)}' \
-      "$tmp/probe.$i"
-  done | jq -s . > "$tmp/hosts.json"
-
-  jq -n --arg repo "$repo" --argjson now "$(date +%s)" --arg gherr "$gherr" \
-    --slurpfile gh "$tmp/runners.json" --slurpfile jobs "$tmp/jobs.json" --slurpfile hosts "$tmp/hosts.json" \
-    '$gh[0] as $gh | $jobs[0] as $jobs | $hosts[0] as $hosts | '"$(cat "$ROOT/lib/runners.jq")"
+    c=$(jq -c ".checks[$i]" <<< "$sec")
+    script=$(find_check "$(jq -r .type <<< "$c")")
+    hname=$(jq -r --argjson s "$sec" '.host // $s.host // empty' <<< "$c")
+    hs=null
+    [ -n "$hname" ] && hs=$(jq -c -L "$LIB" 'include "common"; . + {up: host_up}' "$tmp/host-$hname.json")
+    input=$(jq -nc --argjson c "$c" --argjson h "$hs" --arg s "$(jq -r .id <<< "$sec")" '{config: $c, host: $h, section: $s}')
+    run_check "$script" "$input" "$c" > "$tmp/check.$i" &
+  done
+  wait
+  jq -n --argjson sec "$sec" --argjson now "$(date +%s)" \
+    --slurpfile hosts <(for f in "$tmp"/host-*.json; do if [ -f "$f" ]; then cat "$f"; fi; done) \
+    --slurpfile checks <(for ((i = 0; i < n; i++)); do cat "$tmp/check.$i"; done) \
+    '{id: $sec.id, title: ($sec.title // $sec.id), fetched_at: $now,
+      host: (if $sec.host then $hosts | map(select(.name == $sec.host)) | first else null end),
+      other_hosts: [$hosts[] | select(.name != $sec.host)],
+      checks: $checks}'
   rm -rf "$tmp"
 }
 
-# studio_cfg: the studio config with defaults filled in.
-studio_cfg() {
-  jq -c '.studio | {
-    ssh, unlock_ssh: (.unlock_ssh // null), ollama_url: (.ollama_url // null),
-    tm_destination_id: (.tm_destination_id // null), tm_volume: (.tm_volume // null),
-    rc_doctor: (.rc_doctor // "~/.local/bin/rc-doctor"),
-    tailscale_cli: (.tailscale_cli // "/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
-    cache_ttl: (.cache_ttl // 300), tm_warn_hours: (.tm_warn_hours // 24), tm_down_hours: (.tm_down_hours // 72),
-    job_grace_minutes: (.job_grace_minutes // 30),
-    jobs: [(.jobs // [])[] | {name: (.name // .label), label, at: (.at // null), log,
-             run_marker: (.run_marker // null), error_pattern: (.error_pattern // "failed:|failed \\(|[Ee]rror:")}]
-  }' "$CONFIG"
-}
-
-# studio_remote <cfg>: everything learned from or about the Studio over the
-# network, as {fetched_at, reach: {state, detail}, probe, ollama}. When SSH
-# fails, work out why: this Mac's Tailscale, the Studio's, or a FileVault lock.
-studio_remote() {
-  local cfg=$1 host unlock b64 out rc errf probe=null reach=ok detail="" ts uerr url tags ps trc ollama=null
-  host=$(jq -r .ssh <<< "$cfg"); unlock=$(jq -r '.unlock_ssh // empty' <<< "$cfg")
-  b64=$({ printf 'RC_DOCTOR=%q\nTM_VOLUME=%q\nJOBS=%q\n' "$(jq -r .rc_doctor <<< "$cfg")" \
-            "$(jq -r '.tm_volume // empty' <<< "$cfg")" "$(jq -c .jobs <<< "$cfg")"
-          cat "$ROOT/lib/studio-probe.sh"; } | base64 | tr -d '\n')
-  errf=$(mktemp)
-  out=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" "echo $b64 | base64 -d | bash" 2> "$errf"); rc=$?
-  if [ $rc = 0 ] && jq -e 'type == "object"' >/dev/null 2>&1 <<< "$out"; then
-    probe=$out
-  elif [ $rc != 255 ]; then  # SSH worked; the probe didn't
-    probe=$(jq -n --arg e "exit $rc${out:+, invalid output}: $(grep -v '^$' "$errf" | head -1)" '{error: $e}')
-  else
-    ts=$(jq -r .tailscale_cli <<< "$cfg")
-    if [ -x "$ts" ] && [ "$("$ts" status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null)" != Running ]; then
-      reach=tailscale_off
-    elif [ -n "$unlock" ]; then
-      # The unlock path reaches the Studio's LAN address through another machine.
-      # It answers when the Studio is up but its own Tailscale isn't; at the
-      # FileVault prompt it refuses keys ("Permission denied").
-      uerr=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$unlock" true 2>&1)
-      if [ $? = 0 ]; then reach=no_tailscale
-      elif grep -q 'Permission denied' <<< "$uerr"; then reach=locked
-      else reach=unreachable detail=$(grep -v '^$' <<< "$uerr" | head -1); fi
-    else
-      reach=unreachable detail=$(grep -v '^$' "$errf" | head -1)
+# collect_section <id>: print the section, assembled. Sections with a cache_ttl
+# keep their last check, reused under --cached while younger than that.
+collect_section() {
+  local id=$1 sec ttl key cache raw="" acks
+  sec=$(jq -c --arg id "$id" '.sections[] | select(.id == $id)' <<< "$CFG")
+  ttl=$(jq -r '.cache_ttl // 0' <<< "$sec")
+  key=$(printf '%s %s' "$sec" "$INFRA_STATUS_HOSTS" | cksum | cut -d' ' -f1)
+  cache="$CACHE_DIR/section-$id-$key.json"
+  if [ $cached = 1 ] && [ "$ttl" -gt 0 ] && [ -f "$cache" ] \
+     && [ $(( $(date +%s) - $(stat -f %m "$cache") )) -lt "$ttl" ]; then
+    raw=$(cat "$cache")
+  fi
+  if ! jq -e '.checks | type == "array"' >/dev/null 2>&1 <<< "$raw"; then
+    raw=$(gather_section "$sec")
+    if [ "$ttl" -gt 0 ]; then
+      mkdir -p "$CACHE_DIR" && printf '%s\n' "$raw" > "$cache.$$" && mv "$cache.$$" "$cache"
     fi
   fi
-  rm -f "$errf"
-
-  # Ollama, asked from this Mac: that also proves this Mac can reach it.
-  url=$(jq -r '.ollama_url // empty' <<< "$cfg")
-  if [ -n "$url" ] && [ "$probe" != null ]; then
-    tags=$(curl -sf --max-time 5 "$url/api/tags"); trc=$?
-    if [ $trc = 0 ] && jq -e '.models | type == "array"' >/dev/null 2>&1 <<< "$tags"; then
-      ps=$(curl -sf --max-time 5 "$url/api/ps"); jq -e . >/dev/null 2>&1 <<< "$ps" || ps='{}'
-      ollama=$(jq -nc --argjson t "$tags" --argjson p "$ps" '{ok: true, models: [$t.models[].name], loaded: [$p.models[]?.name]}')
-    else
-      case $trc in 0) e="unexpected answer" ;; 7) e="connection refused" ;; 28) e="timed out" ;; 22) e="HTTP error" ;; *) e="curl exit $trc" ;; esac
-      ollama=$(jq -nc --arg e "$e" '{ok: false, error: $e}')
-    fi
-  fi
-  jq -nc --argjson t "$(date +%s)" --arg reach "$reach" --arg detail "$detail" --argjson probe "$probe" --argjson ollama "$ollama" \
-    '{fetched_at: $t, reach: {state: $reach, detail: (if $detail == "" then null else $detail end)}, probe: $probe, ollama: $ollama}'
+  acks=${ACKS_OVERRIDE:-$(cat "$ACKS" 2>/dev/null)}
+  jq -e 'type == "object"' >/dev/null 2>&1 <<< "$acks" || acks='{}'
+  jq -L "$LIB" --argjson now "$(date +%s)" --argjson acks "$acks" -f "$LIB/section.jq" <<< "$raw"
 }
 
-# tm_local <destination id>: this Mac's last completed Time Machine backup to
-# that destination (from the backup settings, which list completed backups
-# only), and whether a backup to it is running now.
-tm_local() {
-  local id=$1 p=/Library/Preferences/com.apple.TimeMachine.plist n i found=false latest="" result="" running=false st
-  n=$(plutil -extract Destinations raw "$p" 2>/dev/null) || n=0
-  for ((i = 0; i < n; i++)); do
-    [ "$(plutil -extract "Destinations.$i.DestinationID" raw "$p" 2>/dev/null)" = "$id" ] || continue
-    found=true
-    latest=$(plutil -extract "Destinations.$i.SnapshotDates" xml1 -o - "$p" 2>/dev/null \
-      | sed -n 's:.*<date>\(.*\)</date>.*:\1:p' | sort | tail -1)
-    result=$(plutil -extract "Destinations.$i.RESULT" raw "$p" 2>/dev/null)
-  done
-  st=$(tmutil status 2>/dev/null)
-  if grep -q 'Running = 1' <<< "$st"; then
-    grep -q 'DestinationID' <<< "$st" && ! grep -q "$id" <<< "$st" || running=true
-  fi
-  jq -nc --argjson found $found --arg latest "$latest" --arg result "$result" --argjson running $running \
-    '{found: $found, latest: (if $latest == "" then null else $latest end), result: $result, running: $running}'
-}
-
-# collect_studio: print the Studio section as JSON. The network part is cached
-# (per config) and reused under --cached while younger than studio.cache_ttl.
-collect_studio() {
-  local cfg key cache remote="" ttl dest tm=null acks
-  cfg=$(studio_cfg)
-  key=$(printf '%s' "$cfg" | cksum | cut -d' ' -f1)
-  cache="$CACHE_DIR/studio-$key.json"
-  ttl=$(jq -r .cache_ttl <<< "$cfg")
-  if [ $cached = 1 ] && [ -f "$cache" ] && [ $(( $(date +%s) - $(stat -f %m "$cache") )) -lt "$ttl" ]; then
-    remote=$(cat "$cache")
-  fi
-  if ! jq -e .reach >/dev/null 2>&1 <<< "$remote"; then
-    remote=$(studio_remote "$cfg")
-    mkdir -p "$CACHE_DIR" && printf '%s\n' "$remote" > "$cache.$$" && mv "$cache.$$" "$cache"
-  fi
-  dest=$(jq -r '.tm_destination_id // empty' <<< "$cfg")
-  [ -n "$dest" ] && tm=$(tm_local "$dest")
-  acks=$(cat "$ACKS" 2>/dev/null); jq -e 'type == "object"' >/dev/null 2>&1 <<< "$acks" || acks='{}'
-  jq -n --argjson now "$(date +%s)" --argjson cfg "$cfg" --argjson remote "$remote" --argjson tm "$tm" --argjson acks "$acks" \
-    -f "$ROOT/lib/studio.jq"
-}
-
-# section <id>: print one section as JSON. A section whose check fails (no
-# output, or not a section) becomes a down section naming the error, never a
-# silent ok.
+# section <id>: print one section as JSON. A section whose check fails as a
+# whole becomes a down section naming the error, never a silent ok.
 section() {
   local out err
   err=$(mktemp)
-  out=$("collect_$1" 2> "$err")
+  out=$(collect_section "$1" 2> "$err")
   if jq -e 'type == "object" and (.state | type) == "string"' >/dev/null 2>&1 <<< "$out"; then
     printf '%s\n' "$out"
   else
     jq -n --arg id "$1" --arg out "$out" --arg err "$(grep -v '^$' "$err" | head -1)" \
-      '{id: $id, title: (($id[:1] | ascii_upcase) + $id[1:]), state: "down", summary: "check failed",
+      '{id: $id, title: $id, state: "down", summary: "check failed",
         rows: [], issues: [{level: "down", text: "\($id) check failed: \(if $err != "" then $err elif $out == "" then "no output" else "invalid output" end)"}]}'
   fi
   rm -f "$err"
@@ -277,7 +218,8 @@ collect() {
   tmp=$(mktemp -d)
   for s in "${enabled[@]}"; do section "$s" > "$tmp/$i" & i=$((i + 1)); done
   wait
-  for ((s = 0; s < i; s++)); do cat "$tmp/$s"; done | jq -s --argjson now "$(date +%s)" -f "$ROOT/lib/combine.jq"
+  for ((s = 0; s < i; s++)); do cat "$tmp/$s"; done \
+    | jq -s --argjson now "$(date +%s)" --argjson menu "$(jq -c '.menu // []' <<< "$CFG")" -f "$LIB/combine.jq"
   rm -rf "$tmp"
 }
 
@@ -285,24 +227,34 @@ show() {  # show <model json>: print in the chosen mode, return the state's exit
   case $mode in
     json) printf '%s\n' "$1" ;;
     oneline) jq -r '"\(.state | ascii_upcase) \(.summary)"' <<< "$1" ;;
-    text) jq -r --arg color "$color" -f "$ROOT/lib/render.jq" <<< "$1" ;;
+    text) jq -r --arg color "$color" -f "$LIB/render.jq" <<< "$1" ;;
   esac
   case $(jq -r .state <<< "$1") in ok) return 0 ;; warn) return 1 ;; *) return 2 ;; esac
 }
 
-# --ack / --unack: record (or drop) the current run key of a job's warning.
+# --ack / --unack: record (or drop) the ack_key of a warning's current run.
 if [ -n "$ack$unack" ]; then
   mkdir -p "$CACHE_DIR"
   current=$(cat "$ACKS" 2>/dev/null); jq -e 'type == "object"' >/dev/null 2>&1 <<< "$current" || current='{}'
   if [ -n "$unack" ]; then
-    jq --arg l "$unack" 'del(.[$l])' <<< "$current" > "$ACKS.$$" && mv "$ACKS.$$" "$ACKS"
+    jq --arg r "$unack" '($r | gsub("[^A-Za-z0-9._:/-]+"; "-")) as $s
+      | with_entries(select(.key != $s and (.key | endswith("/" + $s) | not)))' <<< "$current" > "$ACKS.$$" \
+      && mv "$ACKS.$$" "$ACKS"
     exit 0
   fi
+  case $ack in
+    */*) case " ${enabled[*]} " in *" ${ack%%/*} "*) enabled=("${ack%%/*}") ;; *) die "no section \"${ack%%/*}\"" ;; esac ;;
+  esac
   cached=1
-  run=$(collect_studio | jq -r --arg l "$ack" '.rows[] | select(.label == $l and .state == "warn") | .run')
-  [ -n "$run" ] || die "no warning to acknowledge for job $ack"
-  # Other jobs' acknowledgments stay as they are.
-  jq --arg l "$ack" --arg r "$run" '.[$l] = $r' <<< "$current" > "$ACKS.$$" && mv "$ACKS.$$" "$ACKS"
+  found=$(ACKS_OVERRIDE='{}' collect | jq -c --arg r "$ack" \
+    '[.sections[].rows[] | select(.ack_key and .state == "warn" and (.ack_id == $r or .name == $r)) | {ack_id, ack_key}]')
+  case $(jq length <<< "$found") in
+    0) die "no warning to acknowledge for $ack" ;;
+    1) ;;
+    *) die "more than one warning is called $ack; give it as <section>/<row>: $(jq -r 'map(.ack_id) | join(", ")' <<< "$found")" ;;
+  esac
+  # Other acknowledgments stay as they are.
+  jq --argjson f "$(jq -c '.[0]' <<< "$found")" '.[$f.ack_id] = $f.ack_key' <<< "$current" > "$ACKS.$$" && mv "$ACKS.$$" "$ACKS"
   exit 0
 fi
 

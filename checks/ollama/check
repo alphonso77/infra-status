@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# ollama: is Ollama answering, which models it has, which are loaded, and
+# whether the ones that should stay loaded are. Asked from this Mac, which also
+# proves this Mac can reach it.
+# Settings:
+#   url          Ollama's address, e.g. "http://my-mac:11434"
+#   keep_loaded  optional: models that should always be loaded; warns when one isn't
+#                (a name without a tag means :latest, as Ollama lists it)
+#   name         optional row name (default "Ollama")
+# Skipped while the section's host is down: its Reachable row already says so.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+input=$(cat)
+jq -e '.host == null or .host.up' <<< "$input" >/dev/null || { echo '{"rows": []}'; exit 0; }
+url=$(jq -r '.config.url // empty' <<< "$input")
+[ -n "$url" ] || { echo 'needs url, e.g. "http://localhost:11434"' >&2; exit 64; }
+
+tags=$(curl -sf --max-time 5 "$url/api/tags"); trc=$?
+if [ $trc = 0 ] && jq -e '.models | type == "array"' >/dev/null 2>&1 <<< "$tags"; then
+  ps=$(curl -sf --max-time 5 "$url/api/ps"); jq -e . >/dev/null 2>&1 <<< "$ps" || ps='{}'
+  o=$(jq -nc --argjson t "$tags" --argjson p "$ps" '{ok: true, models: [$t.models[].name], loaded: [$p.models[]?.name]}')
+else
+  case $trc in 0) e="unexpected answer" ;; 7) e="connection refused" ;; 28) e="timed out" ;; 22) e="HTTP error" ;; *) e="curl exit $trc" ;; esac
+  o=$(jq -nc --arg e "$e" '{ok: false, error: $e}')
+fi
+jq -n -L "$INFRA_STATUS_LIB" --argjson in "$input" --argjson o "$o" -f "$here/rows.jq"

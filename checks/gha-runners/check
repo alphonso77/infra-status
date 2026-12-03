@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# gha-runners: self-hosted GitHub Actions runners, GitHub's view next to each
+# runner's own logs. Needs gh (logged in).
+# Settings:
+#   repo     "owner/name", the repository the runners serve
+#   runners  [{name, host, dir}]: name as GitHub knows it, host from the config's
+#            hosts, dir the actions-runner folder (default: found under /home or /opt)
+# Input and output: see checks/README.md.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+. "$INFRA_STATUS_LIB/host.sh"
+
+input=$(cat)
+repo=$(jq -r '.config.repo // empty' <<< "$input")
+[ -n "$repo" ] || { echo 'needs repo: "owner/name"' >&2; exit 64; }
+jq -e '.config.runners | type == "array" and length > 0 and all(.name and .host)' <<< "$input" >/dev/null \
+  || { echo 'needs runners: [{name, host}, ...]' >&2; exit 64; }
+command -v gh >/dev/null || { echo "gh isn't installed" >&2; exit 64; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+n=$(jq '.config.runners | length' <<< "$input")
+
+# probe <index>: run probe.sh on that runner's host; save its key=value lines
+# with ssh's status and this Mac's clock before and after (for clock skew).
+probe() {
+  local i=$1 host dir before rc
+  host=$(jq -r ".config.runners[$i].host" <<< "$input")
+  dir=$(jq -r ".config.runners[$i].dir // empty" <<< "$input")
+  before=$(date +%s)
+  on_host "$host" "$here/probe.sh" "RUNNER_DIR=$dir" > "$tmp/out.$i" 2>/dev/null; rc=$?
+  { cat "$tmp/out.$i"; echo "ssh_rc=$rc"; echo "local_before=$before"; echo "local_after=$(date +%s)"; } > "$tmp/probe.$i"
+}
+for ((i = 0; i < n; i++)); do probe $i & done
+
+gherr=""
+gh api "repos/$repo/actions/runners" > "$tmp/runners.json" 2> "$tmp/gh.err" \
+  || { gherr=$(head -1 "$tmp/gh.err"); echo '{}' > "$tmp/runners.json"; }
+for s in queued in_progress; do
+  gh api "repos/$repo/actions/runs?status=$s&per_page=20" --jq '.workflow_runs[].id' 2>/dev/null
+done | sort -u > "$tmp/run_ids"
+while read -r id; do
+  gh api "repos/$repo/actions/runs/$id/jobs" \
+    --jq '[.jobs[] | select(.status != "completed") | {run_id, name, status, created_at, runner_name}]' 2>/dev/null
+done < "$tmp/run_ids" | jq -s 'add // []' > "$tmp/jobs.json"
+wait
+
+for ((i = 0; i < n; i++)); do
+  jq -Rs --arg name "$(jq -r ".config.runners[$i].name" <<< "$input")" \
+    '{name: $name, probe: (split("\n") | map(capture("^(?<key>[a-z_0-9]+)=(?<value>.*)$")) | from_entries)}' \
+    "$tmp/probe.$i"
+done | jq -s . > "$tmp/hosts.json"
+
+jq -n --arg repo "$repo" --argjson now "$(date +%s)" --arg gherr "$gherr" \
+  --slurpfile gh "$tmp/runners.json" --slurpfile jobs "$tmp/jobs.json" --slurpfile hosts "$tmp/hosts.json" \
+  '$gh[0] as $gh | $jobs[0] as $jobs | $hosts[0] as $hosts | '"$(cat "$here/rows.jq")"

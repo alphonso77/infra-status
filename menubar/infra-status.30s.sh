@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # <xbar.title>infra-status</xbar.title>
-# <xbar.desc>Self-hosted GitHub Actions runners and a Mac server, in one icon.</xbar.desc>
+# <xbar.desc>Self-hosted runners, servers and scheduled jobs, in one icon.</xbar.desc>
 # <xbar.dependencies>gh,jq,ssh</xbar.dependencies>
 # <xbar.abouturl>https://github.com/alphonso77/infra-status</xbar.abouturl>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
 # <swiftbar.hideLastUpdated>false</swiftbar.hideLastUpdated>
 #
 # SwiftBar plugin. Symlink it into the SwiftBar plugin folder; the ".30s" in
-# the name is the refresh interval. It wraps `infra-status --json`.
+# the name is the refresh interval. It wraps `infra-status --json --cached`.
 
 # Menu-bar apps start with a minimal PATH; add where gh and jq usually live.
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
@@ -20,7 +20,7 @@ while [ -L "$self" ]; do
 done
 BIN=${INFRA_STATUS_BIN:-$(cd "$(dirname "$self")/.." && pwd -P)/infra-status}
 
-# --cached: reuse the Studio check between refreshes (the "Refresh now" item
+# --cached: reuse sections' last checks between refreshes (the "Refresh now" item
 # below clears that cache first).
 model=$("$BIN" --json --cached 2>&1)
 if ! jq -e .state >/dev/null 2>&1 <<< "$model"; then
@@ -35,12 +35,7 @@ fi
 jq -r --arg bin "$BIN" '
   def clean: tostring | gsub("\\|"; "¦");
   def color: if . == "ok" then "#2E9E44" elif . == "warn" then "#E8A317" else "#D23F31" end;
-  (.sections | map(select(.id == "runners")) | first) as $runners
-  | (.sections | map(select(.id == "studio")) | first) as $studio
-  # SwiftBar hands Terminal one command line, where a leading ~ would expand to
-  # the home folder on this Mac. ssh runs remote commands from the home folder on the server, so
-  # the rc-doctor shortcut drops "~/" and uses the path relative to it.
-  | ($runners.busy // 0) as $busy
+  ([.sections[].busy // 0] | add // 0) as $busy
   | (.issues | length) as $n
   # Menu bar title: an icon, plus a few words only when there is something to see.
   | (if .state == "ok" then "\(if $busy > 0 then "\($busy) busy " else "" end)| sfimage=checkmark.circle"
@@ -53,15 +48,15 @@ jq -r --arg bin "$BIN" '
       (.rows[] |
         if .acknowledged then
           ("\(.name): \(.text) (acknowledged)" | clean) + " | sfimage=checkmark.circle color=#8E8E93",
-          "--Show the warning again | bash=\($bin | clean) param1=--unack param2=\(.label | clean) terminal=false refresh=true"
+          "--Show the warning again | bash=\($bin | clean) param1=--unack param2=\(.ack_id | clean) terminal=false refresh=true"
         else
           ("\(.name): \(.text)" | clean)
             + " | sfimage=\(if .text | test("offline|not in GitHub|unreachable") then "circle.slash" else "server.rack" end)",
-          (if .label and .state == "warn" then
-             "--Acknowledge until its next run | bash=\($bin | clean) param1=--ack param2=\(.label | clean) terminal=false refresh=true"
+          (if .ack_id and .state == "warn" then
+             "--Acknowledge until its next run | bash=\($bin | clean) param1=--ack param2=\(.ack_id | clean) terminal=false refresh=true"
            else empty end)
         end),
-      (if .id == "runners" and (.jobs | length) > 0 then
+      (if .repo and ((.jobs // []) | length) > 0 then
          .repo as $repo | "---", "Jobs | size=11",
          (.jobs[] | ("\(.name) · run \(.run_id) · \(.status)"
                       + (if .on_runner and (.on_runner.busy | not) then " (\(.on_runner.name) finished it)" else "" end)
@@ -70,11 +65,17 @@ jq -r --arg bin "$BIN" '
        else empty end)),
     (if $n > 0 then "---", "Issues | size=11", (.issues[] | (.text | clean) + " | color=\(.level | color) size=12") else empty end),
     "---",
-    (if $runners.repo then "Open GitHub Actions | href=https://github.com/\($runners.repo)/actions" else empty end),
+    ([.sections[].repo // empty] | unique | (length > 1) as $several
+      | .[] | "Open GitHub Actions\(if $several then " for \(.)" else "" end) | href=https://github.com/\(.)/actions"),
     "Watch in Terminal | bash=\($bin | clean) param1=-w terminal=true",
-    (if $studio.ssh then
-       "ssh \($studio.ssh | clean) in Terminal | bash=/usr/bin/ssh param1=\($studio.ssh | clean) terminal=true",
-       "Run rc-doctor in Terminal | bash=/usr/bin/ssh param1=-t param2=\($studio.ssh | clean) param3=\($studio.rc_doctor | clean | sub("^~/"; "")) terminal=true"
-     else empty end),
+    ([.sections[].ssh // empty] | unique[] | "ssh \(. | clean) in Terminal | bash=/usr/bin/ssh param1=\(. | clean) terminal=true"),
+    # Items from the config: {title, href} or {title, run: [program, args...], terminal}.
+    # SwiftBar hands Terminal one command line, so a leading ~ in an argument
+    # expands on this Mac: for a path on an ssh host, give it relative to the home folder there.
+    (.menu[]? | if .href then "\(.title | clean) | href=\(.href | clean)"
+                elif .run then "\(.title | clean) | bash=\(.run[0] | clean)"
+                  + ([.run[1:] | to_entries[] | " param\(.key + 1)=\(.value | clean | if test(" ") then "\"\(.)\"" else . end)"] | join(""))
+                  + " terminal=\(if .terminal == false then "false" else "true" end)"
+                else empty end),
     "Refresh now | bash=\($bin | clean) param1=--clear-cache terminal=false refresh=true"
 ' <<< "$model"

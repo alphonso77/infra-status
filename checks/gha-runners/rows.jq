@@ -1,8 +1,8 @@
-# Builds the Runners section from GitHub's view and each runner's own view.
+# gha-runners: turns GitHub's view and each runner's own view into rows.
 # Inputs: $repo, $now (epoch), $gh (runners API response), $gherr (string),
 #         $jobs (unfinished jobs), $hosts ([{name, probe: {key: value}}]).
-# Output: a section, {id, title, state, summary, rows[], issues[]}, plus
-#         repo, runners[] and jobs[] for the runner-specific views.
+# Output: {rows, issues, summary, extra: {repo, busy, runners[], jobs[]}}; the
+#         extra fields are for the runner-specific views (screen and menu bar).
 # Grace periods keep the normal second or two of lag at job start/end quiet.
 
 def age($t): if $t then $now - ($t | fromdateiso8601) else null end;
@@ -84,14 +84,7 @@ def worst($levels): if any($levels[]; . == "down") then "down" elif ($levels | l
 | ($runners | map(select(.github.status == "online")) | length) as $online
 | ($runners | map(select(.host.busy == true or .github.busy == true)) | length) as $busy
 | {
-    id: "runners",
-    title: "Runners",
-    checked_at: ($now | todate),
-    repo: $repo,
-    state: worst([$issues[].level]),
-    summary: ("\($online)/\($runners | length) online, \($busy) busy"
-              + (if ($issues | length) > 0 then ", \($issues | length) issue\(if ($issues | length) > 1 then "s" else "" end)" else "" end)),
-    busy: $busy,
+    summary: "\($online)/\($runners | length) online, \($busy) busy",
     rows: [ $runners[] | {
         name,
         state: worst([.issues[].level]),
@@ -101,7 +94,6 @@ def worst($levels): if any($levels[]; . == "down") then "down" elif ($levels | l
                   elif .host.last_finished then " · last \(.host.job) \(.host.last_result) at \(.host.last_finished | . as $t | try hhmm catch $t)"
                   else "" end))
       } ],
-    runners: $runners,
-    jobs: $jobs,
-    issues: $issues
+    issues: $issues,
+    extra: {repo: $repo, busy: $busy, runners: $runners, jobs: $jobs}
   }

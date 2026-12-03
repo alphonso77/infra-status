@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# scheduled-job: did a scheduled job on the section's host run when it was
+# due, and what did its last run say? Its warnings can be acknowledged until
+# the job's next run. Never worse than warn.
+# Settings:
+#   label          the launchd job's label
+#   log            its log file, or a glob for one log per run (newest wins); may start with ~
+#   at             optional: when it runs each day, "HH:MM" on the host's clock
+#   name           optional row name (default: the label)
+#   run_marker     optional: for a log that every run appends to, a regex for the
+#                  first line of a run; only the last run's lines are read
+#   error_pattern  optional: a regex for lines that mean a run failed even when it
+#                  exited 0 (default "failed:|failed \(|[Ee]rror:")
+#   grace_minutes  how late a run may start before it counts as missed (default 30)
+#   scheduler      "launchd" (the default and, for now, the only one)
+# Skipped while the host is down: its Reachable row already says so.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+. "$INFRA_STATUS_LIB/host.sh"
+input=$(cat)
+jq -e '.config.label and .config.log' <<< "$input" >/dev/null || { echo "needs label and log" >&2; exit 64; }
+case $(jq -r '.config.scheduler // "launchd"' <<< "$input") in
+  launchd) ;;
+  *) echo "only scheduler \"launchd\" is supported so far" >&2; exit 64 ;;
+esac
+jq -e '.host.up' <<< "$input" >/dev/null || { echo '{"rows": []}'; exit 0; }
+
+get() { jq -r ".config.$1 // empty" <<< "$input"; }
+out=$(on_host "$(jq -r .host.name <<< "$input")" "$here/probe.sh" \
+  "JOB_LABEL=$(get label)" "JOB_AT=$(get at)" "JOB_LOG=$(get log)" "JOB_RUN_MARKER=$(get run_marker)" \
+  "JOB_ERROR_PATTERN=$(jq -r '.config.error_pattern // "failed:|failed \\(|[Ee]rror:"' <<< "$input")")
+rc=$?
+grep -q '^now=' <<< "$out" || { echo "the probe failed (exit $rc)" >&2; exit 1; }
+jq -Rs -L "$INFRA_STATUS_LIB" --argjson in "$input" -f "$here/rows.jq" <<< "$out"
