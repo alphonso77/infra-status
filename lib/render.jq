@@ -49,7 +49,8 @@ def runners_body:
 def rows_body:
   (.rows | map(.name | length) | max // 4) as $w
   | .rows[] | bold(.name | pad($w)) + "  "
-    + (if .acknowledged then dim("ack ") + "  " + dim(.text) else tone(.state; .state | pad(4)) + "  " + .text end);
+    + (if .acknowledged then dim("ack ") + "  " + dim(.text + (if .ack_until then " (acknowledged until \(.ack_until | strflocaltime("%a %H:%M")))" else "" end))
+       else tone(.state; .state | pad(4)) + "  " + .text end);
 
 [
   bold("infra-status") + "  " + dim(.checked_at | hhmm) + "   " + tone(.state; .state | ascii_upcase),

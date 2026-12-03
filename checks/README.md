@@ -48,7 +48,8 @@ On stdout, one JSON object:
 - `rows` (required): one line each on the screen and in the menu. `state` is
   `ok`, `warn` or `down`. A row with an `ack_key` (a string naming the result
   it shows, such as the run it describes) can be acknowledged while it warns:
-  it then shows as ok until a later refresh gives a different `ack_key`.
+  it then shows as ok until a later refresh gives a different `ack_key`. Add
+  `ack_ttl` (seconds) to make an acknowledgment lapse after that long as well.
 - `summary` (optional): a few words for the section's header line.
 - `issues` (optional): what goes in the Issues list. Without it, each row
   that isn't ok becomes an issue.

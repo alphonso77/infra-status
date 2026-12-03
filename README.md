@@ -59,7 +59,9 @@ Settings: `url`, and optionally `keep_loaded`, models that should always be load
 
 This Mac's latest completed backup to one destination, read from the Time Machine settings (which list completed backups only): ok under `warn_hours` (24), warn after that, down after `down_hours` (72). A backup in progress is never stale. With `volume`, it also warns if that volume isn't mounted under `/Volumes` on the section's host. This row stays while the host is down, since the backups' age is this Mac's to report.
 
-Settings: `destination_id` (from `tmutil destinationinfo`), `volume`, `warn_hours`, `down_hours`.
+Settings: `destination_id` (from `tmutil destinationinfo`), `volume`, `warn_hours`, `down_hours`, `ack_hours`.
+
+Its warning can be acknowledged for `ack_hours` (24), say while you're away from the network the destination is on: `infra-status --ack "Time Machine"`, or "Acknowledge for 24 hours" under the row in the menu. A new backup ends it sooner; once the backup is past `down_hours` it shows regardless.
 
 ### scheduled-job
 

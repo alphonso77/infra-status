@@ -11,8 +11,11 @@ $in.config as $c
    elif $age > $warn_h * 3600 then ["warn", "last backup \($age | dur) ago (\($tm.latest | fromdateiso8601 | when($now)))"]
    else ["ok", "last backup \($age | dur) ago"] end) as [$level, $text]
 | ($tm.mounted == false) as $unmounted
+# A warning can be acknowledged for ack_hours (24), e.g. while away from the
+# network the destination is on; a new backup ends it.
 | {
     rows: [row($name; worst([$level, (if $unmounted then "warn" else empty end)]);
-               $text + (if $unmounted then "; \($c.volume) isn't mounted on \($in.host.name)" else "" end))],
+               $text + (if $unmounted then "; \($c.volume) isn't mounted on \($in.host.name)" else "" end))
+           + {ack_key: "\($tm.latest // "none")/\($tm.found)/\($tm.mounted)", ack_ttl: (($c.ack_hours // 24) * 3600 | floor)}],
     summary: ($text | sub(";.*"; ""))
   }
