@@ -3,39 +3,50 @@
 # due, and what did its last run say? Its warnings can be acknowledged until
 # the job's next run. Never worse than warn.
 # Settings:
-#   label          the launchd job's label
-#   log            its log file, or a glob for one log per run (newest wins); may start with ~
-#   at             optional: when it runs each day, "HH:MM" on the host's clock
-#   name           optional row name (default: the label)
+#   scheduler      "launchd" (macOS, the default) or "systemd" (Linux: a service
+#                  started by a timer; system units, read without sudo)
+#   label          launchd: the job's label
+#   unit           systemd: the service, e.g. "backup@daily.service"
+#   timer          systemd, optional: its timer (default: the service's name with .timer)
+#   log            the log file, or a glob for one log per run (newest wins); may
+#                  start with ~. Required for launchd; for systemd the default is
+#                  the run's lines in the journal (needs the systemd-journal or adm group)
+#   at             optional: when it runs each day, "HH:MM"
+#   tz             optional: the time zone "at" is in, e.g. "America/New_York"
+#                  (default: the host's)
+#   name           optional row name (default: the label or unit)
 #   run_marker     optional: for a log that every run appends to, a regex for the
 #                  first line of a run; only the last run's lines are read
 #   error_pattern  optional: a regex for lines that mean a run failed even when it
 #                  exited 0 (default "failed:|failed \(|[Ee]rror:")
 #   grace_minutes  how late a run may start before it counts as missed (default 30)
-#   scheduler      "launchd" (the default and, for now, the only one)
 # Skipped while the host is down: its Reachable row already says so.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 . "$INFRA_STATUS_LIB/host.sh"
 input=$(cat)
-jq -e '.config.label and .config.log' <<< "$input" >/dev/null || { echo "needs label and log" >&2; exit 64; }
-case $(jq -r '.config.scheduler // "launchd"' <<< "$input") in
-  launchd) ;;
-  *) echo "only scheduler \"launchd\" is supported so far" >&2; exit 64 ;;
+scheduler=$(jq -r '.config.scheduler // "launchd"' <<< "$input")
+case $scheduler in
+  launchd) jq -e '.config.label and .config.log' <<< "$input" >/dev/null || { echo "needs label and log" >&2; exit 64; }
+           probe=$here/probe.sh ;;
+  systemd) jq -e '.config.unit' <<< "$input" >/dev/null || { echo "needs unit" >&2; exit 64; }
+           probe=$here/probe-systemd.sh ;;
+  *) echo "scheduler must be \"launchd\" or \"systemd\"" >&2; exit 64 ;;
 esac
 jq -e '.host' <<< "$input" >/dev/null || { echo "needs a host (on the check or its section)" >&2; exit 64; }
 jq -e '.host.up' <<< "$input" >/dev/null || { echo '{"rows": []}'; exit 0; }
 
 get() { jq -r ".config.$1 // empty" <<< "$input"; }
-out=$(on_host "$(jq -r .host.name <<< "$input")" "$here/probe.sh" \
-  "JOB_LABEL=$(get label)" "JOB_AT=$(get at)" "JOB_LOG=$(get log)" "JOB_RUN_MARKER=$(get run_marker)" \
+out=$(on_host "$(jq -r .host.name <<< "$input")" "$probe" \
+  "JOB_LABEL=$(get label)" "JOB_UNIT=$(get unit)" "JOB_TIMER=$(get timer)" "JOB_TZ=$(get tz)" \
+  "JOB_AT=$(get at)" "JOB_LOG=$(get log)" "JOB_RUN_MARKER=$(get run_marker)" \
   "JOB_ERROR_PATTERN=$(jq -r '.config.error_pattern // "failed:|failed \\(|[Ee]rror:"' <<< "$input")")
 rc=$?
 # A probe that fails (say, one SSH connection of several dropped) is a warning
 # like any other job trouble, not down.
 if ! grep -q '^now=' <<< "$out"; then
   jq -n --argjson in "$input" --arg rc "$rc" \
-    '{rows: [{name: ($in.config.name // $in.config.label), state: "warn", text: "couldn'"'"'t check it on \($in.host.name) (exit \($rc))"}]}'
+    '{rows: [{name: ($in.config.name // $in.config.label // $in.config.unit), state: "warn", text: "couldn'"'"'t check it on \($in.host.name) (exit \($rc))"}]}'
   exit 0
 fi
 jq -Rs -L "$INFRA_STATUS_LIB" --argjson in "$input" -f "$here/rows.jq" <<< "$out"

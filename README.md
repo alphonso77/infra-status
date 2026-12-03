@@ -30,7 +30,7 @@ The output is made of **sections**, each a list of **checks** on one **host**. T
 | [`gha-runners`](#gha-runners) | self-hosted GitHub Actions runners: GitHub's view next to each runner's own log |
 | [`ollama`](#ollama) | Ollama: answering, its models, what's loaded, and what should stay loaded |
 | [`time-machine`](#time-machine) | this Mac's backups to a Time Machine destination, and the volume on the server that holds it |
-| [`scheduled-job`](#scheduled-job) | a launchd job on the host: did it run when it was due, and did its last run go well |
+| [`scheduled-job`](#scheduled-job) | a launchd job (macOS) or systemd timer (Linux) on the host: did it run when it was due, and did its last run go well |
 | [`doctor`](#doctor) | any health-check command that prints `[{group, level, text}]`, such as `rc-doctor --json` |
 
 Add your own in `~/.config/infra-status/checks/`; see [checks/README.md](checks/README.md). A check is a folder with an executable that reads JSON and prints rows.
@@ -63,9 +63,17 @@ Settings: `destination_id` (from `tmutil destinationinfo`), `volume`, `warn_hour
 
 ### scheduled-job
 
-One row per job, never worse than warn: warn when it missed its run (and whether the host was off then), exited non-zero or was killed, logged an error line in its last run, or isn't loaded at all (moved elsewhere? remove it from the config). After a reboot, launchd reports exit 0 for a job that hasn't run yet, so a job's exit status only counts when its log shows a run since boot.
+One row per job, never worse than warn: warn when it missed its run (and whether the host was off then), exited non-zero or was killed, logged an error line in its last run, or isn't loaded at all (moved elsewhere? remove it from the config).
 
-Settings: `label` (the launchd label), `log` (its log file, or a glob: the newest match is read; may start with `~`), and optionally `at` (when it runs each day, `HH:MM` host time), `name`, `run_marker` (a regex for the first line of each run in a log that runs append to), `error_pattern` (default `failed:|failed \(|[Ee]rror:`) and `grace_minutes` (30: how long after `at` a missing run still counts as on its way).
+- **launchd** (macOS, the default): `label` (the launchd label) and `log` (its log file, or a glob: the newest match is read; may start with `~`). After a reboot, launchd reports exit 0 for a job that hasn't run yet, so a job's exit status only counts when its log shows a run since boot.
+- **systemd** (Linux, `"scheduler": "systemd"`): `unit` (the service a timer starts, e.g. `backup@daily.service`) and optionally `timer` (default: the service's name with `.timer`). The last run, its end time, exit status and output come from the journal, so they hold across reboots; `log` reads a file instead for the output. System units are read without sudo, but the journal needs the `systemd-journal` or `adm` group. It also warns when the timer isn't active.
+
+Both take optionally `at` (when it runs each day, `HH:MM`), `tz` (the zone `at` is in, e.g. `America/New_York`; default the host's), `name`, `run_marker` (a regex for the first line of each run in a log that runs append to), `error_pattern` (default `failed:|failed \(|[Ee]rror:`) and `grace_minutes` (30: how long after `at` a missing run still counts as on its way).
+
+```json
+{ "type": "scheduled-job", "name": "nightly report", "scheduler": "systemd",
+  "unit": "report@daily.service", "timer": "report-daily.timer", "at": "04:30", "tz": "America/New_York" }
+```
 
 A job's warning describes its last run, so it can stand for a day after the cause is fixed. Acknowledge it (`infra-status --ack "<row name>"`, or "Acknowledge until its next run" under the row in the menu) and the row shows as `ack` and stops counting toward the state. It comes back when the job runs again, or misses its next run, if that run warns too; `--unack "<row name>"` shows it again sooner. Acknowledgments are kept in `~/Library/Caches/infra-status/acks.json`.
 

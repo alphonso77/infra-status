@@ -57,6 +57,53 @@ got=$(jq -Rs -L "$L" --argjson in "$(jq -nc --argjson c "$JOB_CFG" --argjson h "
         -f "$ROOT/checks/scheduled-job/rows.jq" <<< "$JOB_PROBE" | jq -r '.rows[0].ack_key')
 [ "$got" = "$((DUE + 180))/$DUE/true/false" ] && echo "ok   job: ack_key names the run" || { echo "FAIL job ack_key: $got"; fails=$((fails + 1)); }
 
+# systemd: the same row logic, with the journal's result instead of launchd's wait status.
+SD_CFG='{"name": "nightly", "scheduler": "systemd", "unit": "nightly@daily.service", "timer": "nightly-daily.timer", "at": "04:30"}'
+SD_PROBE="now=$NOW
+scheduler=systemd
+loaded=true
+timer_active=active
+log_file=journal
+log_mtime=$((DUE + 180))
+result=
+last_line=all good
+last_due=$DUE"
+# sd <description> <want state> <want text> [sed edits to the probe lines] [jq edit to the input]
+sd() {
+  local probe input
+  probe=$(sed -e "${4:-}" <<< "$SD_PROBE")
+  input=$(jq -nc --argjson c "$SD_CFG" --argjson h "$HOST" "{config: \$c, host: \$h} | ${5:-.}")
+  expect "systemd: $1" "$2" "$3" "$(jq -Rs -L "$L" --argjson in "$input" -f "$ROOT/checks/scheduled-job/rows.jq" <<< "$probe" | first_row)"
+}
+sd "ran after it was due" ok "all good"
+sd "exited 2 (from the journal)" warn "exited 2 at" "s/^result=.*/result=exit-code/; \$a\\
+exit_code=2"
+sd "killed by a signal" warn "killed by signal 15" "s/^result=.*/result=signal/; \$a\\
+exit_signal=15"
+sd "a failure with no exit status (timeout)" warn "failed (timeout)" "s/^result=.*/result=timeout/"
+sd "a failure before this boot still counts" warn "exited 1" "\$a\\
+exit_code=1" ".host.facts.boot = $((DUE + 600))"
+sd "running now" ok "running now" "\$a\\
+running=true"
+sd "the timer is stopped" warn "its timer nightly-daily.timer isn't active (inactive)" "s/^timer_active=.*/timer_active=inactive/"
+sd "the timer's default name" warn "its timer nightly@daily.timer isn't active" "s/^timer_active=.*/timer_active=/" '.config |= del(.timer)'
+sd "not loaded" warn "not loaded on mac" "s/^loaded=.*/loaded=false/"
+sd "no run yet, no time set" ok "no run in the journal yet" "/^log_/d; /^last_due=/d" ".config.at = null"
+sd "no run, and it missed one" warn "missed its" "/^log_/d"
+sd "missed its run" warn "missed its" "s/^log_mtime=.*/log_mtime=$((DUE - 86400 + 180))/"
+sd "the row name falls back to the unit" ok "all good" "" '.config |= del(.name)'
+sd "a timer that doesn't exist" warn "its timer nightly-daily.timer doesn't exist" "s/^timer_active=.*/timer_active=inactive/; \$a\\
+timer_load=not-found"
+sd "an unknown time zone" warn "unknown time zone \"America/NewYork\"" "s|^last_due=.*|bad_tz=America/NewYork|"
+sd "journal unreadable: systemd's own record of the run" warn "exited 3 at" "s/^log_file=.*/log_file=systemd/; \$a\\
+journal_unreadable=true\\
+exit_code=3"
+sd "journal unreadable, ran fine" ok "isn't readable in the journal" "s/^log_file=.*/log_file=systemd/; /^last_line=/d; \$a\\
+journal_unreadable=true"
+got=$(jq -Rs -L "$L" --argjson in "$(jq -nc --argjson c "$SD_CFG" --argjson h "$HOST" '{config: $c, host: $h}')" \
+        -f "$ROOT/checks/scheduled-job/rows.jq" <<< "$SD_PROBE" | jq -r '.rows[0].ack_key')
+[ "$got" = "$((DUE + 180))/$DUE/true/false/active" ] && echo "ok   systemd: ack_key includes the timer's state" || { echo "FAIL systemd ack_key: $got"; fails=$((fails + 1)); }
+
 # --- time-machine ----------------------------------------------------------
 TM='{"found": true, "latest": "'$(iso 3600)'", "running": false, "mounted": true}'
 # tm <description> <want state> <want text> [jq edit to $tm] [jq edit to the input]
