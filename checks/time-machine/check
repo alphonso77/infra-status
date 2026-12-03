@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# time-machine: this Mac's last completed Time Machine backup to one
+# destination, and (optionally) whether the backup volume is mounted on the
+# section's host, the server that holds it.
+# Settings:
+#   destination_id  the destination's ID (tmutil destinationinfo shows it)
+#   volume          optional: the volume's name on the host, checked under /Volumes
+#   warn_hours      warn when the last backup is older (default 24)
+#   down_hours      down when it's older still (default 72)
+#   name            optional row name (default "Time Machine")
+# Runs even while the host is down: the backups' age is this Mac's to report.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+. "$INFRA_STATUS_LIB/host.sh"
+input=$(cat)
+id=$(jq -r '.config.destination_id // empty' <<< "$input")
+[ -n "$id" ] || { echo "needs destination_id (tmutil destinationinfo shows it)" >&2; exit 64; }
+
+# The last completed backup comes from the backup settings, which list
+# completed backups only; tmutil status says whether one is running now.
+p=/Library/Preferences/com.apple.TimeMachine.plist
+found=false latest="" result="" running=false
+n=$(plutil -extract Destinations raw "$p" 2>/dev/null) || n=0
+for ((i = 0; i < n; i++)); do
+  [ "$(plutil -extract "Destinations.$i.DestinationID" raw "$p" 2>/dev/null)" = "$id" ] || continue
+  found=true
+  latest=$(plutil -extract "Destinations.$i.SnapshotDates" xml1 -o - "$p" 2>/dev/null \
+    | sed -n 's:.*<date>\(.*\)</date>.*:\1:p' | sort | tail -1)
+  result=$(plutil -extract "Destinations.$i.RESULT" raw "$p" 2>/dev/null)
+done
+st=$(tmutil status 2>/dev/null)
+if grep -q 'Running = 1' <<< "$st"; then
+  grep -q 'DestinationID' <<< "$st" && ! grep -q "$id" <<< "$st" || running=true
+fi
+
+# The volume, on the host, when it's up.
+mounted=null
+volume=$(jq -r '.config.volume // empty' <<< "$input")
+host=$(jq -r 'if .host.up then .host.name else empty end' <<< "$input")
+if [ -n "$volume" ] && [ -n "$host" ]; then
+  m=$(on_host "$host" "$here/mount-probe.sh" "TM_VOLUME=$volume" 2>/dev/null)
+  case $m in mounted=true) mounted=true ;; mounted=false) mounted=false ;; esac
+fi
+
+tm=$(jq -nc --argjson found $found --arg latest "$latest" --arg result "$result" --argjson running $running --argjson mounted $mounted \
+  '{found: $found, latest: (if $latest == "" then null else $latest end), result: $result, running: $running, mounted: $mounted}')
+jq -n -L "$INFRA_STATUS_LIB" --argjson in "$input" --argjson tm "$tm" --argjson now "$(date +%s)" -f "$here/rows.jq"

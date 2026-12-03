@@ -1,0 +1,6 @@
+{
+  "runners": {"repo": "o/r", "hosts": [{"name": "runner-1", "ssh": "r1"}, {"name": "runner-2", "ssh": "win", "wsl": "Ubuntu", "dir": "/opt/actions-runner"}]},
+  "studio": {"ssh": "my-mac", "unlock_ssh": "my-mac-unlock", "ollama_url": "http://my-mac:11434", "tm_destination_id": "D", "tm_volume": "V",
+             "job_grace_minutes": 45,
+             "jobs": [{"name": "nightly", "label": "com.example.nightly", "at": "03:00", "log": "~/n/*.log"}]}
+}

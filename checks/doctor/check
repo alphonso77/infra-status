@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# doctor: runs a health-check command on the section's host and turns its
+# checks into rows. The command prints a JSON array of {group, level, text},
+# level being ok, fail or note (rc-doctor --json from claude-remote-studio is
+# one). A non-zero exit is fine: the checks are judged by their output.
+# Settings:
+#   command  the command line, run by bash on the host, e.g. "~/.local/bin/rc-doctor --json"
+#   rows     [{name, groups: [...], warn_groups: [...]}]: one row per entry, made
+#            of the checks in those groups. A failing check makes the row down,
+#            or warn if its group is in warn_groups. Groups no row lists are ignored.
+#            A row whose groups had no checks is left out.
+#   name     the row that reports the command itself failing (default "doctor")
+# Skipped while the host is down: its Reachable row already says so.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+. "$INFRA_STATUS_LIB/host.sh"
+input=$(cat)
+jq -e '.config.command and (.config.rows | type == "array")' <<< "$input" >/dev/null || { echo "needs command and rows" >&2; exit 64; }
+jq -e '.host.up' <<< "$input" >/dev/null || { echo '{"rows": []}'; exit 0; }
+out=$(on_host "$(jq -r .host.name <<< "$input")" "$here/probe.sh" "DOCTOR_COMMAND=$(jq -r .config.command <<< "$input")" 2>/dev/null)
+jq -Rs -L "$INFRA_STATUS_LIB" --argjson in "$input" -f "$here/rows.jq" <<< "$out"
