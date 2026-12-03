@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# <xbar.title>infra-status</xbar.title>
+# <xbar.desc>Self-hosted GitHub Actions runners and a Mac Studio server, in one icon.</xbar.desc>
+# <xbar.dependencies>gh,jq,ssh</xbar.dependencies>
+# <xbar.abouturl>https://github.com/alphonso77/infra-status</xbar.abouturl>
+# <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
+# <swiftbar.hideLastUpdated>false</swiftbar.hideLastUpdated>
+#
+# SwiftBar plugin. Symlink it into the SwiftBar plugin folder; the ".30s" in
+# the name is the refresh interval. It wraps `infra-status --json`.
+
+# Menu-bar apps start with a minimal PATH; add where gh and jq usually live.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+# Follow the symlink from the plugin folder back to the checkout.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+BIN=${INFRA_STATUS_BIN:-$(cd "$(dirname "$self")/.." && pwd -P)/infra-status}
+
+model=$("$BIN" --json 2>&1)
+if ! jq -e .state >/dev/null 2>&1 <<< "$model"; then
+  echo "| sfimage=exclamationmark.triangle"
+  echo "---"
+  echo "infra-status failed | color=red"
+  printf '%s\n' "$model" | head -5 | sed 's/|/¦/g; s/$/ | font=Menlo size=11/'
+  echo "Refresh | refresh=true"
+  exit 0
+fi
+
+jq -r --arg bin "$BIN" '
+  def clean: tostring | gsub("\\|"; "¦");
+  def color: if . == "ok" then "#2E9E44" elif . == "warn" then "#E8A317" else "#D23F31" end;
+  (.sections | map(select(.id == "runners")) | first) as $runners
+  | ($runners.busy // 0) as $busy
+  | (.issues | length) as $n
+  # Menu bar title: an icon, plus a few words only when there is something to see.
+  | (if .state == "ok" then "\(if $busy > 0 then "\($busy) busy " else "" end)| sfimage=checkmark.circle"
+     elif .state == "warn" then "\($n) | sfimage=exclamationmark.triangle.fill sfcolor=#E8A317"
+     else "\($n) | sfimage=xmark.octagon.fill sfcolor=#D23F31" end),
+    (.sections[] |
+      "---",
+      ("\(.title)\(if .repo then " · \(.repo)" else "" end): \(.state | ascii_upcase), \(.summary)" | clean)
+        + " | color=\(.state | color)",
+      (.rows[] | ("\(.name): \(.text)" | clean)
+        + " | sfimage=\(if .text | test("offline|not in GitHub|unreachable") then "circle.slash" else "server.rack" end)"),
+      (if .id == "runners" and (.jobs | length) > 0 then
+         .repo as $repo | "Jobs | size=11",
+         (.jobs[] | ("\(.name) · run \(.run_id) · \(.status)"
+                      + (if .on_runner and (.on_runner.busy | not) then " (\(.on_runner.name) finished it)" else "" end)
+                     | clean)
+                    + " | href=https://github.com/\($repo)/actions/runs/\(.run_id)")
+       else empty end)),
+    (if $n > 0 then "---", "Issues | size=11", (.issues[] | (.text | clean) + " | color=\(.level | color) size=12") else empty end),
+    "---",
+    (if $runners then "Open GitHub Actions | href=https://github.com/\($runners.repo)/actions" else empty end),
+    "Watch in Terminal | bash=\($bin | clean) param1=-w terminal=true",
+    "Refresh now | refresh=true"
+' <<< "$model"
