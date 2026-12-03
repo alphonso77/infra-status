@@ -23,6 +23,7 @@ case $(jq -r '.config.scheduler // "launchd"' <<< "$input") in
   launchd) ;;
   *) echo "only scheduler \"launchd\" is supported so far" >&2; exit 64 ;;
 esac
+jq -e '.host' <<< "$input" >/dev/null || { echo "needs a host (on the check or its section)" >&2; exit 64; }
 jq -e '.host.up' <<< "$input" >/dev/null || { echo '{"rows": []}'; exit 0; }
 
 get() { jq -r ".config.$1 // empty" <<< "$input"; }
@@ -30,5 +31,11 @@ out=$(on_host "$(jq -r .host.name <<< "$input")" "$here/probe.sh" \
   "JOB_LABEL=$(get label)" "JOB_AT=$(get at)" "JOB_LOG=$(get log)" "JOB_RUN_MARKER=$(get run_marker)" \
   "JOB_ERROR_PATTERN=$(jq -r '.config.error_pattern // "failed:|failed \\(|[Ee]rror:"' <<< "$input")")
 rc=$?
-grep -q '^now=' <<< "$out" || { echo "the probe failed (exit $rc)" >&2; exit 1; }
+# A probe that fails (say, one SSH connection of several dropped) is a warning
+# like any other job trouble, not down.
+if ! grep -q '^now=' <<< "$out"; then
+  jq -n --argjson in "$input" --arg rc "$rc" \
+    '{rows: [{name: ($in.config.name // $in.config.label), state: "warn", text: "couldn'"'"'t check it on \($in.host.name) (exit \($rc))"}]}'
+  exit 0
+fi
 jq -Rs -L "$INFRA_STATUS_LIB" --argjson in "$input" -f "$here/rows.jq" <<< "$out"

@@ -101,7 +101,7 @@ ln -s "$PWD/infra-status/infra-status" ~/.local/bin/infra-status
 See [config.example.json](config.example.json).
 
 - `hosts`: each one is `{ssh}`, plus `wsl` (Windows hosts: the WSL distro to run in; probes go through `wsl.exe`, base64-encoded so cmd.exe can't mangle them) and `unlock_ssh` (see Reachable above); or `{local: true}` for this Mac. `ssh` is anything `ssh` accepts: a `~/.ssh/config` alias, `user@host`, an IP.
-- `sections`: each one has an `id` (lowercase, for `--only`), a `title`, an optional `host`, an optional `cache_ttl` (seconds to reuse its last check under `--cached`, which `-w` and the menu bar use; 0 by default), and `checks`, each with a `type` and that check's settings. A check can name its own `host`.
+- `sections`: each one has an `id` (lowercase, for `--only`), a `title`, an optional `host`, an optional `cache_ttl` (seconds to reuse its last check under `--cached`, which `-w` and the menu bar use; 0 by default), and `checks`, each with a `type` and that check's settings. A check can name its own `host`; if that host isn't up, the section gets a "Reachable (host)" row for it. A check with `"cache": false` runs on every refresh even when the rest of its section is reused (`time-machine` does by default).
 - `menu`: extra menu bar items, `{title, href}` or `{title, run: [program, args...], terminal}`. SwiftBar hands Terminal one command line, so a `~` in an argument would expand on this Mac; for a path on an SSH host, give it relative to the home folder there, as in `["/usr/bin/ssh", "-t", "my-mac", ".local/bin/rc-doctor"]`.
 - `tailscale_cli`: this Mac's Tailscale CLI, for the Reachable row (default: the app's).
 

@@ -157,6 +157,8 @@ summary() {
 }
 summary "checks' summaries and the issue count" "warn Ollama 2 models, last backup 1h 0m ago, 1 issue"
 summary "the host's trouble comes first" "down unreachable: mac.example (or the unlock path) is down, 2 issues" '.host.reach.state = "unreachable" | .host.facts = null'
+summary "no summaries: just the issue count" "warn 1 issue" '.checks |= map(del(.summary))'
+summary "no summaries, no issues" "ok all ok" '.checks |= map(del(.summary)) | .checks |= .[:2]'
 summary "a check's own issues replace its rows'" "down Ollama 2 models, last backup 1h 0m ago, 2 issues" '.checks[0].issues = [{level: "down", text: "x"}]'
 
 # --- lib/config.jq and lib/migrate-v1.jq -------------------------------------

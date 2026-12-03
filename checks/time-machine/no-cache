@@ -1,0 +1,1 @@
+Its presence makes this check run on every refresh, even when its section's last check is reused: it's local and cheap, and a backup's age or end shouldn't wait for the cache.
