@@ -38,7 +38,7 @@ jq -r --arg bin "$BIN" '
   (.sections | map(select(.id == "runners")) | first) as $runners
   | (.sections | map(select(.id == "studio")) | first) as $studio
   # SwiftBar hands Terminal one command line, where a leading ~ would expand to
-  # this Mac's home. ssh runs remote commands from the server's home folder, so
+  # the home folder on this Mac. ssh runs remote commands from the home folder on the server, so
   # the rc-doctor shortcut drops "~/" and uses the path relative to it.
   | ($runners.busy // 0) as $busy
   | (.issues | length) as $n
