@@ -1,7 +1,8 @@
 # Runs on the host (macOS, /bin/bash 3.2) and prints key=value lines about one
 # launchd job: is it loaded, its last exit, when it was last due, and what its
 # newest log (or the last run's block of an appended log) says. Read-only.
-# Set ahead of it: JOB_LABEL, JOB_AT (HH:MM or empty), JOB_LOG (path or glob,
+# Set ahead of it: JOB_LABEL, JOB_AT (HH:MM or empty), JOB_TZ (its zone, or empty
+# for the host's), JOB_LOG (path or glob,
 # may start with ~), JOB_RUN_MARKER and JOB_ERROR_PATTERN (extended regexes, may be empty).
 expand() { case $1 in "~"|"~/"*) printf '%s' "$HOME${1#\~}" ;; *) printf '%s' "$1" ;; esac; }
 now=$(date +%s)
@@ -35,6 +36,7 @@ fi
 # Yesterday's is found with -v-1d, not by subtracting 86400 s, so the
 # wall-clock time holds across a daylight-saving change.
 if [ -n "${JOB_AT:-}" ]; then
+  [ -n "${JOB_TZ:-}" ] && export TZ="$JOB_TZ"
   today=$(date +%Y-%m-%d)
   due=$(date -j -f '%Y-%m-%d %H:%M:%S' "$today $JOB_AT:00" +%s 2>/dev/null)
   if [ -n "$due" ] && [ "$due" -gt "$now" ]; then
