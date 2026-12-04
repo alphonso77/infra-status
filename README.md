@@ -2,26 +2,7 @@
 
 One status screen and one menu-bar icon for the machines you look after at home: self-hosted GitHub Actions runners, a Mac that serves things to the rest of your network (Ollama, Time Machine backups, scheduled jobs), and whatever else you write a check for. Read-only everywhere; nothing is installed on the machines it watches.
 
-It supersedes [gha-runner-status](https://github.com/alphonso77/gha-runner-status), whose runner checks it carries over unchanged.
-
-```
-infra-status  13:53:12   WARN
-
-Runners  WARN  2/2 online, 0 busy, 1 issue  your-account/your-repo
-
-runner-1  GitHub: online, idle   Runner: idle · last: ci Succeeded at 13:33:13, 19m ago
-          service active/running · clock in sync · self-hosted,Linux,X64,wsl
-runner-2  GitHub: online, idle   Runner: idle · last: ci Succeeded at 13:47:25, 5m ago
-          service active/running · clock in sync · self-hosted,Linux,X64,native
-
-  Jobs
-  ci  run 1234567890  queued 8m  (runner-2 finished it: Succeeded)
-
-Issues
-  ! GitHub shows ci (run 1234567890) queued, but runner-2 finished it at 13:47:25 (Succeeded)
-```
-
-The output is made of **sections**, each a list of **checks** on one **host**. The config says which. Each row has a state (ok, warn or down); the worst one sets the section's state, and the worst section sets the overall state.
+<img src="docs/menu.svg" alt="The infra-status menu, drawn from the plugin for made-up machines: two runners with one job running, a Mac server with a failed nightly job, and shortcuts" width="600">
 
 ## Quickstart
 
@@ -102,6 +83,29 @@ The icon appears within 30 seconds.
 **Next:**
 - [Checks](#checks) lists every check and its settings (Ollama, Time Machine, launchd and systemd jobs, a doctor command), and [config.example.json](config.example.json) has a fuller config.
 - To update, `git -C ~/code/infra-status pull`.
+
+## What it shows
+
+The menu at the top of this page is the menu bar view. In the terminal, `infra-status` prints the same information. This example shows the issue it was built to explain: GitHub says a job is queued, but a runner already finished it.
+
+```
+infra-status  13:53:12   WARN
+
+Runners  WARN  2/2 online, 0 busy, 1 issue  your-account/your-repo
+
+runner-1  GitHub: online, idle   Runner: idle · last: ci Succeeded at 13:33:13, 19m ago
+          service active/running · clock in sync · self-hosted,Linux,X64,wsl
+runner-2  GitHub: online, idle   Runner: idle · last: ci Succeeded at 13:47:25, 5m ago
+          service active/running · clock in sync · self-hosted,Linux,X64,native
+
+  Jobs
+  ci  run 1234567890  queued 8m  (runner-2 finished it: Succeeded)
+
+Issues
+  ! GitHub shows ci (run 1234567890) queued, but runner-2 finished it at 13:47:25 (Succeeded)
+```
+
+The output is made of **sections**, each a list of **checks** on one **host**. The config says which. Each row has a state (ok, warn or down); the worst one sets the section's state, and the worst section sets the overall state.
 
 ## Checks
 

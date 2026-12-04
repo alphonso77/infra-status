@@ -6,6 +6,7 @@
 # <xbar.desc>Self-hosted runners, servers and scheduled jobs, in one icon.</xbar.desc>
 # <xbar.dependencies>gh,jq,ssh</xbar.dependencies>
 # <xbar.abouturl>https://github.com/alphonso77/infra-status</xbar.abouturl>
+# <xbar.about>https://github.com/alphonso77/infra-status</xbar.about>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
 # <swiftbar.hideLastUpdated>false</swiftbar.hideLastUpdated>
 #
