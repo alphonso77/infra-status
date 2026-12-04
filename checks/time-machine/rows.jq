@@ -21,7 +21,9 @@ $in.config as $c
            # An unknown mount (the host unreachable) counts as mounted, so an
            # SSH hiccup doesn't end the acknowledgment, and a staleness warning
            # that starts later isn't hidden by one for the volume.
-           + {ack_key: "\($tm.latest // "none")/\($tm.found)/\($level)/\(if $unmounted then "unmounted" else "mounted" end)",
-              ack_ttl: ((($c.ack_hours // 24) | tonumber? // 24) * 3600 | floor)}],
+           # Unreadable settings can't be acknowledged: that would hide everything,
+           # a backup past down_hours included, since nothing can be computed.
+           + if $tm.readable == false then {} else {ack_key: "\($tm.latest // "none")/\($tm.found)/\($level)/\(if $unmounted then "unmounted" else "mounted" end)",
+              ack_ttl: ((($c.ack_hours // 24) | tonumber? // 24) * 3600 | floor)} end],
     summary: ($text | sub(";.*"; ""))
   }

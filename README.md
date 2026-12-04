@@ -40,7 +40,7 @@ gh auth login
 mkdir -p ~/code && cd ~/code
 git clone https://github.com/alphonso77/infra-status
 mkdir -p ~/.local/bin
-ln -s ~/code/infra-status/infra-status ~/.local/bin/infra-status
+ln -sf ~/code/infra-status/infra-status ~/.local/bin/infra-status
 ```
 
 If `~/.local/bin` isn't on your `PATH` yet, add it: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`, then open a new terminal.
@@ -51,7 +51,9 @@ If `~/.local/bin` isn't on your `PATH` yet, add it: `echo 'export PATH="$HOME/.l
 ssh -o BatchMode=yes runner-1.local true
 ```
 
-**4. Write a config.** This one watches one self-hosted runner:
+If that fails with "Permission denied (publickey)", set up a key: `ssh-keygen -t ed25519` (once, on this Mac), then `ssh-copy-id runner-1.local`. If it fails with "Host key verification failed", run a plain `ssh runner-1.local` once and accept the host key.
+
+**4. Write a config.** This one watches one self-hosted runner. The runner check expects the standard `actions-runner` install on Linux, natively or in WSL2, running as a systemd service:
 
 ```sh
 mkdir -p ~/.config/infra-status
@@ -86,8 +88,13 @@ infra-status
 
 ```sh
 brew install --cask swiftbar
-open -a SwiftBar      # choose a plugin folder when asked
-ln -s ~/code/infra-status/menubar/infra-status.30s.sh "$(defaults read com.ameba.SwiftBar PluginDirectory)/"
+open -a SwiftBar
+```
+
+Once you've picked the folder in SwiftBar's window, link the plugin into it:
+
+```sh
+ln -sf ~/code/infra-status/menubar/infra-status.30s.sh "$(defaults read com.ameba.SwiftBar PluginDirectory)/"
 ```
 
 The icon appears within 30 seconds.
@@ -136,7 +143,7 @@ Settings: `destination_id` (from `tmutil destinationinfo`), `volume`, `warn_hour
 
 macOS lets only apps with Full Disk Access read the Time Machine settings. For the menu bar, give **SwiftBar** Full Disk Access (System Settings → Privacy & Security → Full Disk Access); for the command line, your terminal app. Without it, the row warns that it can't read them.
 
-Its warning can be acknowledged for `ack_hours` (24), say while you're away from the network the destination is on: `infra-status --ack "Time Machine"`, or "Acknowledge for 24 hours" under the row in the menu. A new backup ends it sooner; once the backup is past `down_hours` it shows regardless.
+Its warning can be acknowledged for `ack_hours` (24), say while you're away from the network the destination is on: `infra-status --ack "Time Machine"`, or "Acknowledge for 24 hours" under the row in the menu. A new backup ends it sooner; once the backup is past `down_hours` it shows regardless. The "can't read" warning above can't be acknowledged.
 
 ### scheduled-job
 
