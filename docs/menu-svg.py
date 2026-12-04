@@ -3,15 +3,17 @@
 #   python3 docs/menu-svg.py > docs/menu.svg
 # docs/menu-model.json is the made-up status; the plugin turns it into SwiftBar
 # lines, and this draws those lines as a macOS dark-mode menu.
-import os, re, subprocess, sys, tempfile
+import os, re, subprocess, tempfile
 from xml.sax.saxutils import escape
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
     f.write(f'#!/bin/sh\ncat "{root}/docs/menu-model.json"\n')
 os.chmod(f.name, 0o755)
-out = subprocess.run([f"{root}/menubar/infra-status.30s.sh"], capture_output=True, text=True,
-                     env={**os.environ, "INFRA_STATUS_BIN": f.name}, check=True).stdout
-os.unlink(f.name)
+try:
+    out = subprocess.run([f"{root}/menubar/infra-status.30s.sh"], capture_output=True, text=True,
+                         env={**os.environ, "INFRA_STATUS_BIN": f.name}, check=True).stdout
+finally:
+    os.unlink(f.name)
 
 def parse(line):
     text, _, params = line.partition(" | ")
@@ -52,7 +54,6 @@ for kind, text, p, sub in items:
     x = MX + 14
     if "sfimage" in p:
         body.append(icon(p["sfimage"], x, ty, col)); x += 26
-    if len(text) > 72: text = text[:71] + "…"
     body.append(f'<text x="{x}" y="{ty}" fill="{col}" font-size="{size}">{escape(text)}</text>')
     if sub: body.append(f'<path d="M{MX+MW-22} {ty-10} l5 5 l-5 5" fill="none" stroke="{WHITE}" stroke-width="1.6"/>')
     y += lh
