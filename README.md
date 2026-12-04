@@ -23,6 +23,79 @@ Issues
 
 The output is made of **sections**, each a list of **checks** on one **host**. The config says which. Each row has a state (ok, warn or down); the worst one sets the section's state, and the worst section sets the overall state.
 
+## Quickstart
+
+On a Mac with [Homebrew](https://brew.sh). About ten minutes.
+
+**1. Install what it needs.** `gh` is only for the runner check; sign it in with an account that can see your repo.
+
+```sh
+brew install jq gh
+gh auth login
+```
+
+**2. Get the code**, somewhere it can stay: the menu bar plugin runs from this folder.
+
+```sh
+mkdir -p ~/code && cd ~/code
+git clone https://github.com/alphonso77/infra-status
+mkdir -p ~/.local/bin
+ln -s ~/code/infra-status/infra-status ~/.local/bin/infra-status
+```
+
+If `~/.local/bin` isn't on your `PATH` yet, add it: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`, then open a new terminal.
+
+**3. Make sure SSH works without a prompt** to each machine you'll watch. infra-status uses your SSH keys and `~/.ssh/config`, and never asks for a password. This should print nothing and ask nothing:
+
+```sh
+ssh -o BatchMode=yes runner-1.local true
+```
+
+**4. Write a config.** This one watches one self-hosted runner:
+
+```sh
+mkdir -p ~/.config/infra-status
+cat > ~/.config/infra-status/config.json <<'EOF'
+{
+  "hosts": { "runner-1": { "ssh": "runner-1.local" } },
+  "sections": [
+    { "id": "runners", "title": "Runners",
+      "checks": [ { "type": "gha-runners", "repo": "your-account/your-repo",
+                    "runners": [ { "name": "runner-1", "host": "runner-1" } ] } ] }
+  ]
+}
+EOF
+```
+
+Replace `runner-1.local` with what you'd type after `ssh`, `your-account/your-repo` with your repo, and the runner's `name` with its name in the repo's Settings → Actions → Runners.
+
+No runners? Start with Ollama instead; a section without a `host` checks from this Mac:
+
+```json
+{ "sections": [ { "id": "ollama", "title": "Ollama",
+                  "checks": [ { "type": "ollama", "url": "http://localhost:11434" } ] } ] }
+```
+
+**5. Run it:**
+
+```sh
+infra-status
+```
+
+**6. Put it in the menu bar** with [SwiftBar](https://swiftbar.app). On first launch, SwiftBar asks for a plugin folder; pick or make one, then link the plugin into it:
+
+```sh
+brew install --cask swiftbar
+open -a SwiftBar      # choose a plugin folder when asked
+ln -s ~/code/infra-status/menubar/infra-status.30s.sh "$(defaults read com.ameba.SwiftBar PluginDirectory)/"
+```
+
+The icon appears within 30 seconds.
+
+**Next:**
+- [Checks](#checks) lists every check and its settings (Ollama, Time Machine, launchd and systemd jobs, a doctor command), and [config.example.json](config.example.json) has a fuller config.
+- To update, `git -C ~/code/infra-status pull`.
+
 ## Checks
 
 | Check | What it watches |
@@ -61,6 +134,8 @@ This Mac's latest completed backup to one destination, read from the Time Machin
 
 Settings: `destination_id` (from `tmutil destinationinfo`), `volume`, `warn_hours`, `down_hours`, `ack_hours`.
 
+macOS lets only apps with Full Disk Access read the Time Machine settings. For the menu bar, give **SwiftBar** Full Disk Access (System Settings → Privacy & Security → Full Disk Access); for the command line, your terminal app. Without it, the row warns that it can't read them.
+
 Its warning can be acknowledged for `ack_hours` (24), say while you're away from the network the destination is on: `infra-status --ack "Time Machine"`, or "Acknowledge for 24 hours" under the row in the menu. A new backup ends it sooner; once the backup is past `down_hours` it shows regardless.
 
 ### scheduled-job
@@ -93,18 +168,7 @@ Settings: `command` (run by bash on the host; `~` is the home folder there), `ro
 
 ## Setup
 
-Needs `jq` and `ssh`, key-based SSH to each host, and whatever the checks you use need (`gh` for `gha-runners`). Nothing is installed on the hosts; probes are sent over SSH each time. All of a host's probes share one SSH connection (ControlMaster, with sockets in `/tmp/infra-status-<uid>/`), which stays open for 60 seconds after the last one so the next refresh reuses it.
-
-```sh
-git clone https://github.com/alphonso77/infra-status
-mkdir -p ~/.config/infra-status
-cp infra-status/config.example.json ~/.config/infra-status/config.json
-# edit it: your hosts and sections
-infra-status/infra-status
-
-# optional: put it on your PATH
-ln -s "$PWD/infra-status/infra-status" ~/.local/bin/infra-status
-```
+The [Quickstart](#quickstart) covers installing. It needs `jq` and `ssh`, key-based SSH to each host, and whatever the checks you use need (`gh` for `gha-runners`). Nothing is installed on the hosts; probes are sent over SSH each time. All of a host's probes share one SSH connection (ControlMaster, with sockets in `/tmp/infra-status-<uid>/`), which stays open for 60 seconds after the last one so the next refresh reuses it.
 
 ### The config
 
@@ -142,14 +206,9 @@ Exit status is `0` ok, `1` warn, `2` down, `64` for a usage or setup error.
 `menubar/infra-status.30s.sh` is a [SwiftBar](https://swiftbar.app) plugin. It refreshes every 30 seconds (the `.30s` in the name) and shows:
 
 - in the menu bar: a check mark when all is well (plus "1 busy" while a job runs), an orange triangle with the issue count on a warning, a red stop sign when something is down
-- in the menu: a block per section with one line per row (acknowledge a job's warning from the submenu under it), unfinished runner jobs (click to open the run), the issues, and shortcuts: GitHub Actions, a live `infra-status -w` in Terminal, `ssh` to each section's host, your `menu` items, and "Refresh now" (which also clears the cached checks)
+- in the menu: a block per section with one line per row (acknowledge a job's warning from the submenu under it), unfinished runner jobs (click to open the run), the issues, and shortcuts: GitHub Actions, a live `infra-status -w` in Terminal, `ssh` to each section's host, your `menu` items, "Refresh now" (which also clears the cached checks), and a link to this repo
 
-Set it up:
-
-```sh
-brew install --cask swiftbar      # first launch asks you to pick a plugin folder
-ln -s "$PWD/infra-status/menubar/infra-status.30s.sh" "<your SwiftBar plugin folder>/"
-```
+Set it up as in step 6 of the [Quickstart](#quickstart). SwiftBar's "About" item for the plugin shows its description, author and a link to this repo.
 
 The plugin finds `infra-status` by following its own symlink back to the checkout (set `INFRA_STATUS_BIN` to override), and adds `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` to `PATH`, since menu-bar apps start with a minimal one. It should also work in [xbar](https://xbarapp.com), apart from the SF Symbol icons.
 

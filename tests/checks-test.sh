@@ -118,6 +118,7 @@ tm "backup 30 h ago" warn "last backup 30h" ".latest = \"$(iso $((30 * 3600)))\"
 tm "backup 4 days ago" down "last backup 4d" ".latest = \"$(iso $((96 * 3600)))\""
 tm "backing up now, never stale" ok "backing up now" ".latest = \"$(iso $((96 * 3600)))\" | .running = true"
 tm "destination not in settings" warn "isn't in this Mac's Time Machine settings" '.found = false | .latest = null'
+tm "settings unreadable (no Full Disk Access)" warn "give the app running infra-status (SwiftBar, or your terminal) Full Disk Access" '.readable = false | .found = false | .latest = null'
 tm "volume not mounted on the host" warn "TM isn't mounted on mac" '.mounted = false'
 tm "thresholds from settings" ok "last backup 30h" ".latest = \"$(iso $((30 * 3600)))\"" '.config.warn_hours = 48'
 got=$(jq -n -L "$L" --argjson in "$(jq -nc --argjson h "$HOST" '{config: {destination_id: "D", ack_hours: 12}, host: $h}')" \

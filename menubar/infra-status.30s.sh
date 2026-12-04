@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # <xbar.title>infra-status</xbar.title>
+# <xbar.version>v2</xbar.version>
+# <xbar.author>alphonso77</xbar.author>
+# <xbar.author.github>alphonso77</xbar.author.github>
 # <xbar.desc>Self-hosted runners, servers and scheduled jobs, in one icon.</xbar.desc>
 # <xbar.dependencies>gh,jq,ssh</xbar.dependencies>
 # <xbar.abouturl>https://github.com/alphonso77/infra-status</xbar.abouturl>
@@ -78,5 +81,6 @@ jq -r --arg bin "$BIN" '
                   + ([.run[1:] | to_entries[] | " param\(.key + 1)=\(.value | clean | if test(" ") then "\"\(.)\"" else . end)"] | join(""))
                   + " terminal=\(if .terminal == false then "false" else "true" end)"
                 else empty end),
-    "Refresh now | bash=\($bin | clean) param1=--clear-cache terminal=false refresh=true"
+    "Refresh now | bash=\($bin | clean) param1=--clear-cache terminal=false refresh=true",
+    "infra-status on GitHub | href=https://github.com/alphonso77/infra-status"
 ' <<< "$model"

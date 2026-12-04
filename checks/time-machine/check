@@ -20,8 +20,11 @@ id=$(jq -r '.config.destination_id // empty' <<< "$input")
 
 # The last completed backup comes from the backup settings, which list
 # completed backups only; tmutil status says whether one is running now.
+# macOS lets only apps with Full Disk Access read it: under SwiftBar, that means
+# SwiftBar needs it. Say so rather than report the destination missing.
 p=/Library/Preferences/com.apple.TimeMachine.plist
-found=false latest="" result="" running=false
+found=false latest="" result="" running=false readable=true
+[ -e "$p" ] && ! plutil -p "$p" >/dev/null 2>&1 && readable=false
 n=$(plutil -extract Destinations raw "$p" 2>/dev/null) || n=0
 for ((i = 0; i < n; i++)); do
   [ "$(plutil -extract "Destinations.$i.DestinationID" raw "$p" 2>/dev/null)" = "$id" ] || continue
@@ -44,6 +47,6 @@ if [ -n "$volume" ] && [ -n "$host" ]; then
   case $m in mounted=true) mounted=true ;; mounted=false) mounted=false ;; esac
 fi
 
-tm=$(jq -nc --argjson found $found --arg latest "$latest" --arg result "$result" --argjson running $running --argjson mounted $mounted \
-  '{found: $found, latest: (if $latest == "" then null else $latest end), result: $result, running: $running, mounted: $mounted}')
+tm=$(jq -nc --argjson readable $readable --argjson found $found --arg latest "$latest" --arg result "$result" --argjson running $running --argjson mounted $mounted \
+  '{readable: $readable, found: $found, latest: (if $latest == "" then null else $latest end), result: $result, running: $running, mounted: $mounted}')
 jq -n -L "$INFRA_STATUS_LIB" --argjson in "$input" --argjson tm "$tm" --argjson now "$(date +%s)" -f "$here/rows.jq"
