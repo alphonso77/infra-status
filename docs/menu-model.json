@@ -1,0 +1,87 @@
+{
+  "checked_at": "2026-12-04T14:02:00Z",
+  "state": "warn",
+  "summary": "Runners 2/2 online, 1 busy; Mac server Ollama 2 models, last backup 1h 12m ago, 1 issue",
+  "menu": [],
+  "issues": [
+    {
+      "section": "mac",
+      "level": "warn",
+      "text": "nightly backup: exited 1 at 03:15: rsync: connection unexpectedly closed"
+    }
+  ],
+  "sections": [
+    {
+      "id": "runners",
+      "title": "Runners",
+      "state": "ok",
+      "summary": "2/2 online, 1 busy",
+      "ssh": null,
+      "repo": "your-account/your-repo",
+      "busy": 1,
+      "jobs": [
+        {
+          "name": "ci",
+          "run_id": 1234567890,
+          "status": "in_progress",
+          "on_runner": {
+            "name": "runner-1",
+            "busy": true
+          }
+        }
+      ],
+      "issues": [],
+      "rows": [
+        {
+          "name": "runner-1",
+          "state": "ok",
+          "text": "online, busy · running ci since 13:44:10"
+        },
+        {
+          "name": "runner-2",
+          "state": "ok",
+          "text": "online, idle · last ci Succeeded at 13:31:52"
+        }
+      ]
+    },
+    {
+      "id": "mac",
+      "title": "Mac server",
+      "state": "warn",
+      "summary": "Ollama 2 models, last backup 1h 12m ago, 1 issue",
+      "ssh": "my-mac",
+      "repo": null,
+      "issues": [
+        {
+          "level": "warn",
+          "text": "nightly backup: exited 1 at 03:15: rsync: connection unexpectedly closed"
+        }
+      ],
+      "rows": [
+        {
+          "name": "Reachable",
+          "state": "ok",
+          "text": "up 3d, me logged in"
+        },
+        {
+          "name": "Ollama",
+          "state": "ok",
+          "text": "2 models, loaded now: qwen3:4b"
+        },
+        {
+          "name": "Time Machine",
+          "state": "ok",
+          "text": "last backup 1h 12m ago"
+        },
+        {
+          "name": "nightly backup",
+          "state": "warn",
+          "text": "exited 1 at 03:15: rsync: connection unexpectedly closed",
+          "ack_id": "mac/nightly-backup",
+          "ack_key": "y",
+          "acknowledged": false
+        }
+      ]
+    }
+  ]
+}

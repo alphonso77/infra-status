@@ -2,7 +2,7 @@
 
 One status screen and one menu-bar icon for the machines you look after at home: self-hosted GitHub Actions runners, a Mac that serves things to the rest of your network (Ollama, Time Machine backups, scheduled jobs), and whatever else you write a check for. Read-only everywhere; nothing is installed on the machines it watches.
 
-<img src="docs/menu.svg" alt="The infra-status menu: two runners, a Mac server with a failed nightly job, and shortcuts" width="600">
+<img src="docs/menu.svg" alt="The infra-status menu, drawn from the plugin for made-up machines: two runners with one job running, a Mac server with a failed nightly job, and shortcuts" width="600">
 
 ## Quickstart
 
@@ -86,7 +86,7 @@ The icon appears within 30 seconds.
 
 ## What it shows
 
-In the terminal, `infra-status` prints the same kind of status. This example shows the issue it was built to explain: GitHub says a job is queued, but a runner already finished it.
+The menu at the top of this page is the menu bar view. In the terminal, `infra-status` prints the same information. This example shows the issue it was built to explain: GitHub says a job is queued, but a runner already finished it.
 
 ```
 infra-status  13:53:12   WARN
