@@ -137,7 +137,9 @@ Settings: `repo` (`owner/name`; repo-level runners only for now) and `runners`, 
 
 Asks Ollama, from this Mac, for its models (`/api/tags`) and what's loaded (`/api/ps`), which also proves this Mac can reach it. Down when it doesn't answer.
 
-Settings: `url`, and optionally `keep_loaded`, models that should always be loaded (warn when one isn't; a name without a tag means `:latest`). Ollama keeps a model loaded only after something has used it, so after a restart nothing is; [claude-remote-studio](https://github.com/alphonso77/claude-remote-studio)'s `ollama-warm` loads them at login.
+If Ollama listens only on its own host's localhost (the default, and the safer choice), set `on_host: true` and `url` to the address as that host sees it (`http://localhost:11434`): the check then asks from the section's host over SSH, which needs `bash`, `curl` and `base64` there.
+
+Settings: `url`; optionally `on_host` (above) and `keep_loaded`, models that should always be loaded (warn when one isn't; a name without a tag means `:latest`). Ollama keeps a model loaded only after something has used it, so after a restart nothing is; [claude-remote-studio](https://github.com/alphonso77/claude-remote-studio)'s `ollama-warm` loads them at login.
 
 ### time-machine
 
