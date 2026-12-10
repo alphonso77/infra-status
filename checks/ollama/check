@@ -1,26 +1,41 @@
 #!/usr/bin/env bash
 # ollama: is Ollama answering, which models it has, which are loaded, and
 # whether the ones that should stay loaded are. Asked from this Mac, which also
-# proves this Mac can reach it.
+# proves this Mac can reach it, or (with on_host) from the section's host over
+# SSH, for an Ollama that listens only on that host's localhost.
 # Settings:
-#   url          Ollama's address, e.g. "http://my-mac:11434"
+#   url          Ollama's address, e.g. "http://my-mac:11434"; with on_host, as the
+#                host sees it, e.g. "http://localhost:11434"
+#   on_host      optional: true to ask from the section's host over SSH
 #   keep_loaded  optional: models that should always be loaded; warns when one isn't
 #                (a name without a tag means :latest, as Ollama lists it)
 #   name         optional row name (default "Ollama")
 # Skipped while the section's host is down: its Reachable row already says so.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
+. "$INFRA_STATUS_LIB/host.sh"
 input=$(cat)
 jq -e '.host == null or .host.up' <<< "$input" >/dev/null || { echo '{"rows": []}'; exit 0; }
 url=$(jq -r '.config.url // empty' <<< "$input")
 [ -n "$url" ] || { echo 'needs url, e.g. "http://localhost:11434"' >&2; exit 64; }
 
-tags=$(curl -sf --max-time 5 "$url/api/tags"); trc=$?
-if [ $trc = 0 ] && jq -e '.models | type == "array"' >/dev/null 2>&1 <<< "$tags"; then
-  ps=$(curl -sf --max-time 5 "$url/api/ps"); jq -e . >/dev/null 2>&1 <<< "$ps" || ps='{}'
+if jq -e '.config.on_host == true' <<< "$input" >/dev/null; then
+  host=$(jq -r '.host.name // empty' <<< "$input")
+  [ -n "$host" ] || { echo "on_host needs a host (on the check or its section)" >&2; exit 64; }
+  out=$(on_host "$host" "$here/probe.sh" "OLLAMA_URL=$url" 2>/dev/null)
+  trc=$(sed -n 's/^rc=\([0-9]*\)$/\1/p' <<< "$out" | head -1)
+  tags=$(sed -n 's/^tags=//p' <<< "$out" | head -1 | base64 -d 2>/dev/null)
+  ps=$(sed -n 's/^ps=//p' <<< "$out" | head -1 | base64 -d 2>/dev/null)
+  [ -n "$trc" ] || trc=ssh
+else
+  tags=$(curl -sf --max-time 5 "$url/api/tags"); trc=$?
+  [ $trc = 0 ] && ps=$(curl -sf --max-time 5 "$url/api/ps")
+fi
+if [ "$trc" = 0 ] && jq -e '.models | type == "array"' >/dev/null 2>&1 <<< "$tags"; then
+  jq -e . >/dev/null 2>&1 <<< "$ps" || ps='{}'
   o=$(jq -nc --argjson t "$tags" --argjson p "$ps" '{ok: true, models: [$t.models[].name], loaded: [$p.models[]?.name]}')
 else
-  case $trc in 0) e="unexpected answer" ;; 7) e="connection refused" ;; 28) e="timed out" ;; 22) e="HTTP error" ;; *) e="curl exit $trc" ;; esac
+  case $trc in ssh) e="couldn't ask over SSH" ;; 0) e="unexpected answer" ;; 7) e="connection refused" ;; 28) e="timed out" ;; 22) e="HTTP error" ;; *) e="curl exit $trc" ;; esac
   o=$(jq -nc --arg e "$e" '{ok: false, error: $e}')
 fi
 jq -n -L "$INFRA_STATUS_LIB" --argjson in "$input" --argjson o "$o" -f "$here/rows.jq"

@@ -14,6 +14,6 @@ $in.config as $c
         summary: "\($name) \(plural($n; "model"))"
       }
   else
-    {rows: [row($name; "down"; "not answering at \($c.url)\(if $o.error then ": \($o.error)" else "" end)")],
+    {rows: [row($name; "down"; "not answering at \($c.url)\(if $c.on_host == true then " on \($in.host.name)" else "" end)\(if $o.error then ": \($o.error)" else "" end)")],
      summary: "\($name) down"}
   end
