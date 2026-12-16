@@ -19,6 +19,8 @@
 #                  first line of a run; only the last run's lines are read
 #   error_pattern  optional: a regex for lines that mean a run failed even when it
 #                  exited 0 (default "failed:|failed \(|[Ee]rror:")
+#   summary_pattern optional: a regex for the line the row shows (the last match);
+#                  default, or when nothing matches, the run's last line
 #   grace_minutes  how late a run may start before it counts as missed (default 30)
 # Skipped while the host is down: its Reachable row already says so.
 set -uo pipefail
@@ -40,6 +42,7 @@ get() { jq -r ".config.$1 // empty" <<< "$input"; }
 out=$(on_host "$(jq -r .host.name <<< "$input")" "$probe" \
   "JOB_LABEL=$(get label)" "JOB_UNIT=$(get unit)" "JOB_TIMER=$(get timer)" "JOB_TZ=$(get tz)" \
   "JOB_AT=$(get at)" "JOB_LOG=$(get log)" "JOB_RUN_MARKER=$(get run_marker)" \
+  "JOB_SUMMARY_PATTERN=$(get summary_pattern)" \
   "JOB_ERROR_PATTERN=$(jq -r '.config.error_pattern // "failed:|failed \\(|[Ee]rror:"' <<< "$input")")
 rc=$?
 # A probe that fails (say, one SSH connection of several dropped) is a warning

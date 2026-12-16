@@ -5,7 +5,8 @@
 # or adm. Set ahead of it: JOB_UNIT (the service), JOB_TIMER (default: the
 # service's name with .timer), JOB_AT (HH:MM or empty), JOB_TZ (the zone JOB_AT
 # is in, default the host's), JOB_LOG (a log file instead of the journal, may
-# start with ~), JOB_RUN_MARKER and JOB_ERROR_PATTERN (extended regexes, may be empty).
+# start with ~), JOB_RUN_MARKER, JOB_ERROR_PATTERN and JOB_SUMMARY_PATTERN (extended
+# regexes, may be empty).
 expand() { case $1 in "~"|"~/"*) printf '%s' "$HOME${1#\~}" ;; *) printf '%s' "$1" ;; esac; }
 now=$(date +%s)
 echo "now=$now"
@@ -88,7 +89,11 @@ elif [ -n "$id" ]; then
 fi
 if [ -n "$block" ]; then
   [ -n "${JOB_ERROR_PATTERN:-}" ] && echo "first_error=$(printf '%s\n' "$block" | grep -m1 -E -- "$JOB_ERROR_PATTERN" | cut -c1-300)"
-  echo "last_line=$(printf '%s\n' "$block" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-300)"
+  # The line the row shows: the last one matching JOB_SUMMARY_PATTERN, else the last line.
+  summary=""
+  [ -n "${JOB_SUMMARY_PATTERN:-}" ] && summary=$(printf '%s\n' "$block" | grep -E -- "$JOB_SUMMARY_PATTERN" | grep -v '^[[:space:]]*$' | tail -1)
+  [ -n "$summary" ] || summary=$(printf '%s\n' "$block" | grep -v '^[[:space:]]*$' | tail -1)
+  echo "last_line=$(printf '%s\n' "$summary" | cut -c1-300)"
 fi
 
 # The most recent time the job was due, in JOB_TZ (GNU date). "today HH:MM" in

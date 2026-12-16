@@ -104,6 +104,18 @@ got=$(jq -Rs -L "$L" --argjson in "$(jq -nc --argjson c "$SD_CFG" --argjson h "$
         -f "$ROOT/checks/scheduled-job/rows.jq" <<< "$SD_PROBE" | jq -r '.rows[0].ack_key')
 [ "$got" = "$((DUE + 180))/$DUE/true/false/active" ] && echo "ok   systemd: ack_key includes the timer's state" || { echo "FAIL systemd ack_key: $got"; fails=$((fails + 1)); }
 
+# The probes' summary line: the last line matching summary_pattern, else the
+# last line. probe.sh runs here (macOS); probe-systemd.sh shares its logic.
+T=$(mktemp -d); printf 'start\nDev smoke OK 11/11 passed\nnoise\nfs-run finished with exit 0\n\n' > "$T/run.log"
+summary_line() { JOB_LABEL=com.example.none JOB_LOG="$T/run.log" JOB_SUMMARY_PATTERN="$1" JOB_ERROR_PATTERN= \
+  bash "$ROOT/checks/scheduled-job/probe.sh" 2>/dev/null | sed -n 's/^last_line=//p'; }
+for c in "|fs-run finished with exit 0" "^Dev smoke |Dev smoke OK 11/11 passed" "no such line|fs-run finished with exit 0"; do
+  got=$(summary_line "${c%%|*}")
+  [ "$got" = "${c#*|}" ] && echo "ok   probe: summary_pattern '${c%%|*}'" \
+    || { echo "FAIL probe: summary_pattern '${c%%|*}'"; echo "     want: ${c#*|}"; echo "     got:  $got"; fails=$((fails + 1)); }
+done
+rm -rf "$T"
+
 # --- time-machine ----------------------------------------------------------
 TM='{"found": true, "latest": "'$(iso 3600)'", "running": false, "mounted": true}'
 # tm <description> <want state> <want text> [jq edit to $tm] [jq edit to the input]

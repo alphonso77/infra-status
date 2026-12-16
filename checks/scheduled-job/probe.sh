@@ -3,7 +3,8 @@
 # newest log (or the last run's block of an appended log) says. Read-only.
 # Set ahead of it: JOB_LABEL, JOB_AT (HH:MM or empty), JOB_TZ (its zone, or empty
 # for the host's), JOB_LOG (path or glob,
-# may start with ~), JOB_RUN_MARKER and JOB_ERROR_PATTERN (extended regexes, may be empty).
+# may start with ~), JOB_RUN_MARKER, JOB_ERROR_PATTERN and JOB_SUMMARY_PATTERN
+# (extended regexes, may be empty).
 expand() { case $1 in "~"|"~/"*) printf '%s' "$HOME${1#\~}" ;; *) printf '%s' "$1" ;; esac; }
 now=$(date +%s)
 echo "now=$now"
@@ -29,7 +30,11 @@ if [ -n "$file" ] && [ -f "$file" ]; then
   fi
   block=$(tail -n +"$start" "$file")
   [ -n "${JOB_ERROR_PATTERN:-}" ] && echo "first_error=$(printf '%s\n' "$block" | grep -m1 -E -- "$JOB_ERROR_PATTERN" | cut -c1-300)"
-  echo "last_line=$(printf '%s\n' "$block" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-300)"
+  # The line the row shows: the last one matching JOB_SUMMARY_PATTERN, else the last line.
+  summary=""
+  [ -n "${JOB_SUMMARY_PATTERN:-}" ] && summary=$(printf '%s\n' "$block" | grep -E -- "$JOB_SUMMARY_PATTERN" | grep -v '^[[:space:]]*$' | tail -1)
+  [ -n "$summary" ] || summary=$(printf '%s\n' "$block" | grep -v '^[[:space:]]*$' | tail -1)
+  echo "last_line=$(printf '%s\n' "$summary" | cut -c1-300)"
 fi
 
 # The most recent time the job was due, by the host's own clock and zone.
