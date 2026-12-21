@@ -53,17 +53,28 @@ check "unreachable is logged with Tailscale's state" "$(grep -c 'host=mac state=
 check "times out twice, unlock path answers" "$(run 2 ok)" no_tailscale
 check "times out twice, unlock path refuses the key" "$(run 2 denied)" locked
 
-# A refused key is final; a timeout is tried twice.
+# A refused key is final; the unlock path is tried once.
 rm -f "$FAKE_STATE.unlock"; run 2 denied >/dev/null
 check "a refused key isn't retried" "$(wc -l < "$FAKE_STATE.unlock" | tr -d ' ')" 1
 rm -f "$FAKE_STATE.unlock"; run 2 timeout >/dev/null
-check "an unlock timeout is retried once" "$(wc -l < "$FAKE_STATE.unlock" | tr -d ' ')" 2
+check "an unlock timeout isn't retried" "$(wc -l < "$FAKE_STATE.unlock" | tr -d ' ')" 1
 
 # Repeats are dropped; a change of state is logged.
 rm -f "$INFRA_STATUS_LOG"; host_event mac unreachable "x"; host_event mac unreachable "x"; host_event mac locked ""
 check "the same state logs once" "$(wc -l < "$INFRA_STATUS_LOG" | tr -d ' ')" 2
 rm -f "$INFRA_STATUS_LOG"; host_event mac unreachable 'a"b detail="forged"'
 check "quotes in the error can't forge fields" "$(grep -o 'detail="' "$INFRA_STATUS_LOG" | wc -l | tr -d ' ')" 1
+
+# Outage, recovery, then the same outage again: all three are logged.
+rm -f "$INFRA_STATUS_LOG"
+FAIL_FIRST=9 UNLOCK=timeout host_state mac >/dev/null; rm -f "$FAKE_STATE"
+FAIL_FIRST=0 host_state mac >/dev/null; rm -f "$FAKE_STATE"
+FAIL_FIRST=9 UNLOCK=timeout host_state mac >/dev/null
+check "a second identical outage is logged" "$(grep -c 'state=unreachable' "$INFRA_STATUS_LOG")" 2
+check "the recovery between them is logged" "$(grep -c 'state=ok .*recovered' "$INFRA_STATUS_LOG")" 1
+# Every recovered-on-retry is logged, though its text repeats.
+rm -f "$INFRA_STATUS_LOG" "$FAKE_STATE"; FAIL_FIRST=1 host_state mac >/dev/null; rm -f "$FAKE_STATE"; FAIL_FIRST=1 host_state mac >/dev/null
+check "repeated recovered-on-retry lines are all kept" "$(grep -c 'recovered on retry' "$INFRA_STATUS_LOG")" 2
 
 # No retry while Tailscale is off.
 printf '#!/bin/sh\necho "{\\"BackendState\\":\\"Stopped\\"}"\n' > "$T/ts-off"; chmod +x "$T/ts-off"

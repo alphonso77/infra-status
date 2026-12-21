@@ -78,8 +78,9 @@ host_event() {
   line="host=$1 state=$2 tailscale=${backend:-unknown}${3:+ detail=\"${3//\"/\'}\"}"
   # A host that stays in the same state doesn't repeat: only its first line is kept,
   # so a long outage can't push the earlier lines out.
+  # A recovery is always logged, so the next outage isn't mistaken for a repeat.
   last=$(grep -F " host=$1 state=" "$log" 2>/dev/null | tail -n 1)
-  [ "${last#* * * }" = "$line" ] && return 0
+  [ "$2" != ok ] && [ "${last#* * * }" = "$line" ] && return 0
   printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$line" >> "$log" 2>/dev/null || return 0
   if [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 102400 ]; then
     tmp=$(mktemp "$log.XXXXXX" 2>/dev/null) || return 0
@@ -96,7 +97,7 @@ host_event() {
 # FileVault (the unlock path refuses keys).
 #
 # A connection that fails to connect (not a refused key, and not while this Mac's
-# Tailscale is off) is tried once more (after INFRA_STATUS_RETRY_PAUSE
+# Tailscale is off) is tried once more; the unlock probe is not (after INFRA_STATUS_RETRY_PAUSE
 # seconds, 2 by default) before the host counts as down: the first connection to an
 # idle peer on a new network (a cafe's Wi-Fi) can need longer than the connect
 # timeout while Tailscale finds a path, and the second one finds it ready.
@@ -128,10 +129,9 @@ host_state() {
     if [ -x "$ts" ] && [ "$("$ts" status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null)" != Running ]; then
       reach=tailscale_off
     elif [ -n "$unlock" ]; then
+      # Not retried: the primary route's retry has already woken the path, and a retry
+      # here would push a down host past the menu bar's 30 s refresh (~26 s without it).
       uerr=$(ssh "${SSH_OPTS[@]}" "$unlock" true 2>&1); urc=$?
-      if [ $urc != 0 ] && ! grep -q 'Permission denied (' <<< "$uerr"; then
-        sleep "$pause"; uerr=$(ssh "${SSH_OPTS[@]}" "$unlock" true 2>&1); urc=$?
-      fi
       if [ $urc = 0 ]; then reach=no_tailscale
       # Only the login refusal ("Permission denied (publickey,...)"), not, say, a socket error.
       elif grep -q 'Permission denied (' <<< "$uerr"; then reach=locked
@@ -142,7 +142,10 @@ host_state() {
   fi
   rm -f "$errf"
   if [ "$reach" != ok ]; then host_event "$host" "$reach" "${detail:-$first}"
-  elif [ -n "$note" ]; then host_event "$host" ok "$note"; fi
+  elif [ -n "$note" ]; then host_event "$host" ok "$note"
+  elif grep -F " host=$host state=" "${INFRA_STATUS_LOG:-${INFRA_STATUS_CACHE:-$HOME/Library/Caches/infra-status}/host-events.log}" 2>/dev/null | tail -n 1 | grep -vq " state=ok "; then
+    host_event "$host" ok "recovered"
+  fi
   jq -nc --arg name "$host" --arg ssh "$(host_field "$host" ssh)" --arg unlock "$(host_field "$host" unlock_ssh)" \
     --arg reach "$reach" --arg detail "$detail" --argjson facts "$facts" \
     '{name: $name, ssh: (if $ssh == "" then null else $ssh end), unlock_ssh: (if $unlock == "" then null else $unlock end),
