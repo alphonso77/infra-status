@@ -121,6 +121,10 @@ Add your own in `~/.config/infra-status/checks/`; see [checks/README.md](checks/
 
 Every section with an SSH host also gets a **Reachable** row. When SSH fails, it works out why instead of just saying "down": this Mac's Tailscale is off (warn); the host booted but its own Tailscale is down, it's locked at the FileVault prompt after a restart (needs `unlock_ssh`, a second route that works then, such as through a subnet router), or it's unreachable (down). A Mac at the login window is down too. While the host isn't up, the checks that need it leave their rows out, rather than reporting one cause many times.
 
+A connection that fails to connect is tried once more (after 2 seconds) before the host counts as down, since the first connection to an idle peer on a new network can take longer than the 8-second connect timeout while Tailscale finds a path. The unlock path is tried once, a refused key is never retried, and nothing is retried while this Mac's Tailscale is off. A host that stays in the same state logs once, not on every refresh, and its recovery is logged too.
+
+Every change to a non-ok reach state, and every host that only answered on the retry, adds a line to `~/Library/Caches/infra-status/host-events.log` (time, host, state, this Mac's Tailscale state, the error), so a red row that cleared before you looked still leaves a trace. The log keeps its last 500 lines once it passes 100 KB. `INFRA_STATUS_LOG` moves it, and `INFRA_STATUS_RETRY_PAUSE` changes the pause before the retry.
+
 ### gha-runners
 
 GitHub's view of each self-hosted runner next to the runner's own log, read over SSH, and the issues raised when they disagree.

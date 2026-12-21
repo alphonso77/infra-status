@@ -61,15 +61,65 @@ on_host() {
   ssh "${SSH_OPTS[@]}" "$ssh" "echo $b64 | base64 -d | bash"
 }
 
+# host_event <host> <state> <detail>: append one line to the host-event log, so a
+# red row that has cleared by the time anyone looks still leaves a trace: when, which
+# host, what failed, and this Mac's Tailscale state then. Logged are every state but
+# ok, and a first attempt that failed and then worked ("recovered on retry": a path
+# that needed more than one try, the usual sign of a flaky network). The log is
+# INFRA_STATUS_LOG, by default host-events.log in the cache folder; past ~100 KB
+# it keeps its last 500 lines. A host that stays in the same state logs once, not
+# on every refresh.
+host_event() {
+  local log=${INFRA_STATUS_LOG:-${INFRA_STATUS_CACHE:-$HOME/Library/Caches/infra-status}/host-events.log} ts backend line last tmp
+  ts=${INFRA_STATUS_TAILSCALE:-/Applications/Tailscale.app/Contents/MacOS/Tailscale}
+  backend=n/a
+  [ -x "$ts" ] && backend=$("$ts" status --json 2>/dev/null | jq -r '.BackendState // "unknown"' 2>/dev/null)
+  mkdir -p "$(dirname "$log")" 2>/dev/null || return 0
+  line="host=$1 state=$2 tailscale=${backend:-unknown}${3:+ detail=\"${3//\"/\'}\"}"
+  # A host that stays in the same state doesn't repeat: only its first line is kept,
+  # so a long outage can't push the earlier lines out.
+  # A recovery is always logged, so the next outage isn't mistaken for a repeat.
+  last=$(grep -F " host=$1 state=" "$log" 2>/dev/null | tail -n 1)
+  [ "$2" != ok ] && [ "${last#* * * }" = "$line" ] && return 0
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$line" >> "$log" 2>/dev/null || return 0
+  if [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 102400 ]; then
+    tmp=$(mktemp "$log.XXXXXX" 2>/dev/null) || return 0
+    tail -n 500 "$log" > "$tmp" 2>/dev/null && mv "$tmp" "$log" 2>/dev/null
+    rm -f "$tmp"
+  fi
+  return 0
+}
+
+# tailscale_running: false only when this Mac's Tailscale reports it isn't running
+# (an absent CLI counts as running, as in host_state's own check).
+tailscale_running() {
+  local ts=${INFRA_STATUS_TAILSCALE:-/Applications/Tailscale.app/Contents/MacOS/Tailscale}
+  [ ! -x "$ts" ] || [ "$("$ts" status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null)" = Running ]
+}
+
 # host_state <host>: print {name, ssh, reach: {state, detail}, facts} as JSON.
 # reach.state is ok, probe_failed, tailscale_off, no_tailscale, locked or unreachable.
 # When SSH can't connect, work out why: this Mac's Tailscale is off, the host's
 # own Tailscale is down (the unlock path still answers), or it's locked at
 # FileVault (the unlock path refuses keys).
+#
+# A connection that fails to connect (not a refused key, and not while this Mac's
+# Tailscale is off) is tried once more, after INFRA_STATUS_RETRY_PAUSE seconds (2 by
+# default), before the host counts as down; the unlock probe is not retried.
+# Why: the first connection to an idle peer on a new network (a cafe's Wi-Fi) can
+# need longer than the connect timeout while Tailscale finds a path, and the
+# second one finds it ready.
 host_state() {
-  local host=$1 out rc errf reach=ok detail="" facts=null unlock ts uerr
+  local host=$1 out rc errf reach=ok detail="" facts=null unlock ts uerr urc first="" note=""
+  local pause=${INFRA_STATUS_RETRY_PAUSE:-2}
   errf=$(mktemp)
   out=$(on_host "$host" "$INFRA_STATUS_LIB/facts-probe.sh" 2> "$errf"); rc=$?
+  if [ $rc = 255 ] && ! grep -q 'Permission denied (' "$errf" && tailscale_running; then
+    first=$(grep -v '^$' "$errf" | head -1)
+    sleep "$pause"
+    out=$(on_host "$host" "$INFRA_STATUS_LIB/facts-probe.sh" 2> "$errf"); rc=$?
+    [ $rc = 255 ] || note="recovered on retry (first attempt: $first)"
+  fi
   if [ $rc = 0 ] && grep -q '^now=[0-9]' <<< "$out"; then
     facts=$(jq -Rs -L "$INFRA_STATUS_LIB" 'include "common"; kv | {now: (.now | num), boot: (.boot | num), os, console_user}' <<< "$out")
   elif [ $rc != 255 ]; then
@@ -80,8 +130,10 @@ host_state() {
     if [ -x "$ts" ] && [ "$("$ts" status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null)" != Running ]; then
       reach=tailscale_off
     elif [ -n "$unlock" ]; then
-      uerr=$(ssh "${SSH_OPTS[@]}" "$unlock" true 2>&1)
-      if [ $? = 0 ]; then reach=no_tailscale
+      # Not retried: the primary route's retry has already woken the path, and a retry
+      # here would push a down host past the menu bar's 30 s refresh (~26 s without it).
+      uerr=$(ssh "${SSH_OPTS[@]}" "$unlock" true 2>&1); urc=$?
+      if [ $urc = 0 ]; then reach=no_tailscale
       # Only the login refusal ("Permission denied (publickey,...)"), not, say, a socket error.
       elif grep -q 'Permission denied (' <<< "$uerr"; then reach=locked
       else reach=unreachable detail=$(grep -v '^$' <<< "$uerr" | head -1); fi
@@ -90,6 +142,11 @@ host_state() {
     fi
   fi
   rm -f "$errf"
+  if [ "$reach" != ok ]; then host_event "$host" "$reach" "${detail:-$first}"
+  elif [ -n "$note" ]; then host_event "$host" ok "$note"
+  elif grep -F " host=$host state=" "${INFRA_STATUS_LOG:-${INFRA_STATUS_CACHE:-$HOME/Library/Caches/infra-status}/host-events.log}" 2>/dev/null | tail -n 1 | grep -vq " state=ok "; then
+    host_event "$host" ok "recovered"
+  fi
   jq -nc --arg name "$host" --arg ssh "$(host_field "$host" ssh)" --arg unlock "$(host_field "$host" unlock_ssh)" \
     --arg reach "$reach" --arg detail "$detail" --argjson facts "$facts" \
     '{name: $name, ssh: (if $ssh == "" then null else $ssh end), unlock_ssh: (if $unlock == "" then null else $unlock end),
