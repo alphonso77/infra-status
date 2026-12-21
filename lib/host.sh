@@ -90,17 +90,6 @@ host_event() {
   return 0
 }
 
-# host_state <host>: print {name, ssh, reach: {state, detail}, facts} as JSON.
-# reach.state is ok, probe_failed, tailscale_off, no_tailscale, locked or unreachable.
-# When SSH can't connect, work out why: this Mac's Tailscale is off, the host's
-# own Tailscale is down (the unlock path still answers), or it's locked at
-# FileVault (the unlock path refuses keys).
-#
-# A connection that fails to connect (not a refused key, and not while this Mac's
-# Tailscale is off) is tried once more; the unlock probe is not (after INFRA_STATUS_RETRY_PAUSE
-# seconds, 2 by default) before the host counts as down: the first connection to an
-# idle peer on a new network (a cafe's Wi-Fi) can need longer than the connect
-# timeout while Tailscale finds a path, and the second one finds it ready.
 # tailscale_running: false only when this Mac's Tailscale reports it isn't running
 # (an absent CLI counts as running, as in host_state's own check).
 tailscale_running() {
@@ -108,6 +97,18 @@ tailscale_running() {
   [ ! -x "$ts" ] || [ "$("$ts" status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null)" = Running ]
 }
 
+# host_state <host>: print {name, ssh, reach: {state, detail}, facts} as JSON.
+# reach.state is ok, probe_failed, tailscale_off, no_tailscale, locked or unreachable.
+# When SSH can't connect, work out why: this Mac's Tailscale is off, the host's
+# own Tailscale is down (the unlock path still answers), or it's locked at
+# FileVault (the unlock path refuses keys).
+#
+# A connection that fails to connect (not a refused key, and not while this Mac's
+# Tailscale is off) is tried once more, after INFRA_STATUS_RETRY_PAUSE seconds (2 by
+# default), before the host counts as down; the unlock probe is not retried.
+# Why: the first connection to an idle peer on a new network (a cafe's Wi-Fi) can
+# need longer than the connect timeout while Tailscale finds a path, and the
+# second one finds it ready.
 host_state() {
   local host=$1 out rc errf reach=ok detail="" facts=null unlock ts uerr urc first="" note=""
   local pause=${INFRA_STATUS_RETRY_PAUSE:-2}
